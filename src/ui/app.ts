@@ -33,10 +33,13 @@ import { t, setLang, type I18nKey, type Lang } from '../i18n';
 import { escapeHtml, fmtKm, fmtNum, fmtTime } from './format';
 import { WHEELS, WHEEL_ORDER, wheelAllowed, defaultWheelFor, wheelEffect, type FrameId, type WheelId } from '../physics/equipment';
 import { CHAINRINGS, CASSETTES, TIRES, type TireId } from '../physics/gears';
+import { profileFrom, genericProfile } from '../physics/marginalGains';
+import { garageHtml, wheelsLegal, frameLegal, bestCombo, type GarageState } from './garagePanel';
 import type { RideMode, RideSetup } from '../ride/setup';
 import type { RankEntry } from '../ride/ai/peloton';
 
-type Tab = 'ride' | 'devices' | 'profile' | 'history';
+/** onglets ; « garage » est l'écran de choix du matériel avant une course (hors barre d'onglets) */
+type Tab = 'ride' | 'devices' | 'profile' | 'history' | 'garage';
 
 interface Selection {
   name: string;
@@ -64,6 +67,8 @@ export class App {
   private click = new ZwiftClick();
   private ui: HTMLElement;
   private tab: Tab = 'ride';
+  /** écran garage en cours (choix du matériel avant une course) */
+  private garageState: { st: GarageState; source: RideSource } | null = null;
   private selection: Selection | null = null;
   private freeStart: FreeStart | null = null;
   private searchResults: FreeStart[] = [];
@@ -153,8 +158,9 @@ export class App {
       </div>`;
     this.ui.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((b) =>
       b.addEventListener('click', () => {
-        // on quitte le profil sans enregistrer : l'avatar reprend l'apparence enregistrée
-        if (this.tab === 'profile') this.home.setLook(this.look());
+        // on quitte le profil (ou le garage) sans enregistrer : l'avatar reprend l'apparence enregistrée
+        if (this.tab === 'profile' || this.tab === 'garage') this.home.setLook(this.look());
+        this.garageState = null;
         this.tab = b.dataset.tab as Tab;
         this.message = '';
         this.renderHome();
@@ -162,7 +168,7 @@ export class App {
     );
     $(this.ui, '#go')?.addEventListener('click', () => this.go());
     this.bindTab();
-    this.home.setFocus(this.tab === 'profile' ? (this.pfOpen.has('bike') ? 'garage' : 'rider') : 'room');
+    this.home.setFocus(this.tab === 'garage' ? 'garage' : this.tab === 'profile' ? (this.pfOpen.has('bike') ? 'garage' : 'rider') : 'room');
   }
 
   /** Ce que lancera le bouton « C'est parti » : un parcours choisi, ou un départ en trajet libre. */
@@ -185,12 +191,17 @@ export class App {
       return;
     }
     const sel = this.selection;
+    let source: RideSource | null = null;
     if (sel) {
       const gpx = parseGpx(sel.gpx, sel.name);
-      this.startRide({ kind: 'gpx', route: Route.fromPoints(sel.name, gpx.points) });
+      source = { kind: 'gpx', route: Route.fromPoints(sel.name, gpx.points) };
     } else if (this.freeStart) {
-      this.startRide({ kind: 'open', ...this.freeStart });
+      source = { kind: 'open', ...this.freeStart };
     }
+    if (!source) return;
+    // course : passage au garage pour choisir le matériel selon le profil de l'étape
+    if (this.setup.mode === 'race') this.openGarage(source);
+    else this.startRide(source);
   }
 
   private get setup(): RideSetup {
@@ -203,6 +214,7 @@ export class App {
       case 'devices': return this.renderDevicesTab();
       case 'profile': return this.renderProfileTab();
       case 'history': return this.renderHistoryTab();
+      case 'garage': return this.garageState ? garageHtml(this.garageState.st) : '';
     }
   }
 
@@ -210,6 +222,88 @@ export class App {
     if (this.tab === 'ride') this.bindRideTab();
     if (this.tab === 'devices') this.bindDevicesTab();
     if (this.tab === 'profile') this.bindProfileTab();
+    if (this.tab === 'garage') this.bindGarage();
+  }
+
+  // ----- Garage avant la course
+
+  /** Ouvre le garage : profil de l'étape et choix du cadre et des roues avant le départ. */
+  private openGarage(source: RideSource): void {
+    const p = this.profile;
+    const profile = source.kind === 'gpx'
+      ? profileFrom(source.route.length, (d) => { const sm = source.route.sampleAt(d); return { ele: sm.ele, surface: sm.surface }; })
+      : genericProfile(this.setup.raceKm);
+    const st: GarageState = {
+      name: source.kind === 'gpx' ? source.route.name : source.name,
+      profile, generic: source.kind !== 'gpx', roadRace: this.setup.mode === 'race',
+      frame: p.frame, wheels: p.wheels, refFrame: p.frame, refWheels: p.wheels,
+      power: 0.8 * p.ftp,
+      rider: { weightKg: p.weightKg, heightCm: p.heightCm, kit: p.kit },
+    };
+    // matériel actuel interdit par le règlement : on part de la meilleure combinaison autorisée
+    if (!frameLegal(st, st.frame) || !wheelsLegal(st, st.frame, st.wheels)) {
+      const b = bestCombo(st);
+      st.frame = b.frame;
+      st.wheels = b.wheels;
+    }
+    this.garageState = { st, source };
+    this.tab = 'garage';
+    this.message = '';
+    this.renderHome();
+    this.previewGarage();
+  }
+
+  /** Aperçu 3D du matériel choisi (le vélo exposé devant le garage change en direct). */
+  private previewGarage(): void {
+    const g = this.garageState;
+    if (!g) return;
+    const p = this.profile;
+    this.home.setLook(lookFromProfile({ ...p, frame: g.st.frame, wheels: g.st.wheels, appearance: { ...p.appearance, ...paintFor(p.appearance, g.st.frame) } }));
+  }
+
+  private bindGarage(): void {
+    const g = this.garageState;
+    if (!g) return;
+    const st = g.st;
+    const refresh = () => { this.renderHome(); this.previewGarage(); };
+    this.ui.querySelectorAll<HTMLButtonElement>('[data-gframe]').forEach((b) => b.addEventListener('click', () => {
+      st.frame = b.dataset.gframe as FrameId;
+      // roues incompatibles avec ce cadre (ou interdites) : ses roues de série, sinon les premières autorisées
+      if (!wheelsLegal(st, st.frame, st.wheels)) {
+        const def = defaultWheelFor(st.frame);
+        st.wheels = wheelsLegal(st, st.frame, def) ? def : WHEEL_ORDER.find((w) => wheelsLegal(st, st.frame, w)) ?? 'alu';
+      }
+      refresh();
+    }));
+    this.ui.querySelectorAll<HTMLButtonElement>('[data-gwheels]').forEach((b) => b.addEventListener('click', () => {
+      st.wheels = b.dataset.gwheels as WheelId;
+      refresh();
+    }));
+    $(this.ui, '#g-best').addEventListener('click', () => {
+      const best = bestCombo(st);
+      st.frame = best.frame;
+      st.wheels = best.wheels;
+      refresh();
+    });
+    $(this.ui, '#g-back').addEventListener('click', () => {
+      this.garageState = null;
+      this.tab = 'ride';
+      this.home.setLook(this.look());
+      this.renderHome();
+    });
+    $(this.ui, '#g-go').addEventListener('click', () => {
+      // le matériel choisi devient celui du profil (avec le coloris propre à ce vélo)
+      const p = this.save.profile;
+      p.frame = st.frame;
+      p.wheels = st.wheels;
+      p.appearance = { ...p.appearance, ...paintFor(p.appearance, st.frame) };
+      writeSave(this.save);
+      const source = g.source;
+      this.garageState = null;
+      this.tab = 'ride';
+      this.home.setLook(this.look());
+      this.startRide(source);
+    });
   }
 
   // ----- Onglet « Rouler »

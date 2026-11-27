@@ -845,6 +845,28 @@ function mergeStatic(group: THREE.Object3D, keepApart: Set<THREE.Object3D>): voi
   }
 }
 
+/**
+ * Trois bâtons profilés d'une roue « trois bâtons » (plan XY, axe de roue selon z) : chaque pale
+ * part du moyeu (large) et s'affine jusqu'à la jante.
+ */
+export function triSpokeBlades(rimIn: number, mat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  const shape = new THREE.Shape([
+    new THREE.Vector2(0.02, -0.03), new THREE.Vector2(rimIn + 0.004, -0.019),
+    new THREE.Vector2(rimIn + 0.004, 0.019), new THREE.Vector2(0.02, 0.03),
+  ]);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.008, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.005, bevelOffset: -0.005, bevelSegments: 3,
+  });
+  geo.translate(0, 0, -0.004);
+  for (let k = 0; k < 3; k++) {
+    const blade = new THREE.Mesh(geo, mat);
+    blade.rotation.z = Math.PI / 2 + (k * Math.PI * 2) / 3;
+    g.add(blade);
+  }
+  return g;
+}
+
 // ---------------------------------------------------------------------------
 // Selle et cintre relevés sur la photo de profil du vélo de route (en mètres) :
 // selle par rapport à son point de serrage, cintre et cocotte par rapport au haut du cintre.
@@ -1631,7 +1653,8 @@ export class RiderModel {
         }
       }
       // rayons (lignes fines) : alternés gauche/droite (aucun sur une roue pleine)
-      const nSpokes = disc ? 0 : alloy ? 28 : 24;
+      if (wspec.triSpoke) w.add(triSpokeBlades(rimIn, mRim));
+      const nSpokes = disc || wspec.triSpoke ? 0 : alloy ? 28 : 24;
       const pts: number[] = [];
       for (let k = 0; k < nSpokes; k++) {
         const a = (k / nSpokes) * Math.PI * 2;

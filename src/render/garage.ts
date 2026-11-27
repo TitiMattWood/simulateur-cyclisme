@@ -7,7 +7,7 @@
  *    paire quitte le mur pour aller sur le vélo, l'ancienne reprend sa place.
  */
 import * as THREE from 'three';
-import { RiderModel } from './riderModel';
+import { RiderModel, triSpokeBlades } from './riderModel';
 import { defaultAppearance, paintFor, type RiderLook } from './look';
 import { WHEELS, type FrameId, type WheelId } from '../physics/equipment';
 
@@ -21,11 +21,12 @@ const RACK_STEP = 0.5;
 
 /** Paires de roues exposées au mur : roues alu de série et modèles du catalogue. */
 export const WALL_WHEELS: WheelId[] = [
-  'alu', 'clim45', 'pro55', 'saw58', 'mono60', 'pro65',
-  'arc62', 'tt80d', 'tt100d', 'g25', 'g30', 'g54',
+  'alu', 'clim45', 'pro55', 'saw58', 'mono60', 'pro65', 'arc62',
+  'tri3', 'tt80d', 'tt100d', 'g25', 'g30', 'g54',
 ];
-const WALL_Z0 = -2.0;
-const WALL_STEP = 0.56;
+const PER_ROW = 7;
+const WALL_Z0 = -2.05;
+const WALL_STEP = 0.49;
 const ROW_Y = [2.28, 1.52];
 
 /** Coloris des vélos rangés (d'après les photos de référence : route blanc, aéro gris mat…). */
@@ -45,10 +46,10 @@ export class Garage {
     rail.position.set(WALL_X + 0.25, 0.03, RACK_Z0 + (RACK_STEP * (RACK.length - 1)) / 2);
     rail.receiveShadow = true;
     this.group.add(rail);
-    const wlen = WALL_STEP * 5 + 0.7;
+    const wlen = WALL_STEP * (PER_ROW - 1) + 0.7;
     for (const y of ROW_Y) {
       const bar = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.04, wlen), steel);
-      bar.position.set(WALL_X + 0.02, y + 0.36, WALL_Z0 + (WALL_STEP * 5) / 2);
+      bar.position.set(WALL_X + 0.02, y + 0.36, WALL_Z0 + (WALL_STEP * (PER_ROW - 1)) / 2);
       this.group.add(bar);
     }
   }
@@ -82,8 +83,8 @@ export class Garage {
     });
     if (!this.wheels.size) {
       WALL_WHEELS.forEach((id, i) => {
-        const row = i < 6 ? 0 : 1;
-        const col = i % 6;
+        const row = i < PER_ROW ? 0 : 1;
+        const col = i % PER_ROW;
         const g = wheelPair(id);
         g.position.set(WALL_X + 0.13 + (col % 2) * 0.05, ROW_Y[row], WALL_Z0 + col * WALL_STEP);
         this.group.add(g);
@@ -109,7 +110,7 @@ const mHub = new THREE.MeshStandardMaterial({ color: '#2a2c30', roughness: 0.4, 
 const mHook = new THREE.MeshStandardMaterial({ color: '#8b949c', roughness: 0.3, metalness: 0.9 });
 
 /** Une roue dans le plan XY (axe selon z), rayon pneu compris R. */
-function wheel(depthMm: number, disc: boolean, gravel: boolean, alloy: boolean): THREE.Group {
+function wheel(depthMm: number, disc: boolean, gravel: boolean, alloy: boolean, tri = false): THREE.Group {
   const g = new THREE.Group();
   const R = gravel ? 0.35 : 0.335;
   const tireR = gravel ? 0.02 : 0.0135;
@@ -138,7 +139,8 @@ function wheel(depthMm: number, disc: boolean, gravel: boolean, alloy: boolean):
         }
       }
     }
-    const n = alloy ? 28 : 24;
+    if (tri) g.add(triSpokeBlades(rimIn, mRim));
+    const n = tri ? 0 : alloy ? 28 : 24;
     const pts: number[] = [];
     for (let k = 0; k < n; k++) {
       const a = (k / n) * Math.PI * 2;
@@ -161,9 +163,9 @@ function wheelPair(id: WheelId): THREE.Group {
   const gravel = w.kind === 'gravel';
   const alloy = id === 'alu' || id === 'alu30' || id === 'g25';
   const pair = new THREE.Group();
-  const rear = wheel(w.rimDepthRear ?? w.rimDepth, !!w.rearDisc, gravel, alloy);
+  const rear = wheel(w.rimDepthRear ?? w.rimDepth, !!w.rearDisc, gravel, alloy, !!w.triSpoke);
   rear.position.set(-0.07, -0.04, -0.07); // (repère local : z = vers le mur après rotation)
-  const front = wheel(w.rimDepth, false, gravel, alloy);
+  const front = wheel(w.rimDepth, false, gravel, alloy, !!w.triSpoke);
   pair.add(rear, front);
   // crochet au-dessus de la jante
   const hook = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.16, 6), mHook);

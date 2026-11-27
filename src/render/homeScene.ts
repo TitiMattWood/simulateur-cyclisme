@@ -34,8 +34,8 @@ const SHOW_BIKE = new THREE.Vector3(-1.2, 0, -0.38);
 const HOLD_Z = 0.42;
 /** durée du trajet home trainer ↔ garage (s) */
 const WALK_TIME = 1.6;
-const GARAGE_POS = new THREE.Vector3(1.55, 1.4, -0.6);
-const GARAGE_TARGET = new THREE.Vector3(-1.25, 0.88, -0.85);
+const GARAGE_POS = new THREE.Vector3(1.95, 1.55, -0.5);
+const GARAGE_TARGET = new THREE.Vector3(-1.25, 0.98, -0.85);
 
 /** Mesures affichées sur la TV de l'accueil. */
 export interface TvLive {

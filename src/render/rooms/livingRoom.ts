@@ -60,8 +60,8 @@ export function livingRoom(neon: NeonSetting = { color: '#ffb36b', on: true }): 
   plant(g, -1.2, -2.5, 1.4, '#e8e2d8', 3);
   plant(g, 0.9, -2.5, 1.1, '#cf8c5e', 6);
   plant(g, 2.7, -2.5, 0.9, '#f2efe9', 8);
-  cyl(g, std('#222', 0.4, 0.6), -3.1, 0.85, 1.4, 0.015, 0.015, 1.7, 8);
-  const lampShade = cyl(g, std('#f2eadb', 0.9, 0, { emissive: '#ffdcae', emissiveIntensity: 0.6 }), -3.1, 1.78, 1.4, 0.18, 0.24, 0.3, 24);
+  cyl(g, std('#222', 0.4, 0.6), -3.1, 0.85, 1.65, 0.015, 0.015, 1.7, 8);
+  const lampShade = cyl(g, std('#f2eadb', 0.9, 0, { emissive: '#ffdcae', emissiveIntensity: 0.6 }), -3.1, 1.78, 1.65, 0.18, 0.24, 0.3, 24);
   lampShade.castShadow = false;
 
   // ----- Tapis du home trainer et ventilateur
