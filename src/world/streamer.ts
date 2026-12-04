@@ -22,6 +22,7 @@ import { buildBuildings, buildVegetation, buildStreets } from './features';
 import { buildCountryside } from './countryside';
 import { geoToPolys, geoToLines, sampleGrid, SegmentIndex, PolyIndex, type HeightGrid } from './geometry';
 import { ROAD_CLASSES, ROAD_PROPS, roadWidth } from './roads';
+import type { WorldLike } from './worldLike';
 
 type Level = 'near' | 'far';
 
@@ -85,7 +86,7 @@ function streetLamps(list: Array<[number, number, number, number]>): THREE.Insta
   return inst;
 }
 
-export class WorldStreamer {
+export class WorldStreamer implements WorldLike {
   readonly group = new THREE.Group();
   private tiles = new Map<string, Tile>();
   private inflight = 0;

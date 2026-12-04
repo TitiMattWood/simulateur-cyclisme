@@ -25,6 +25,8 @@ import type { Track } from '../geo/track';
 import { LocalProjection } from '../geo/projection';
 import { fetchRouteElevation } from '../geo/ign';
 import { WorldStreamer } from '../world/streamer';
+import { SimStreamer } from '../world/simStreamer';
+import type { WorldLike } from '../world/worldLike';
 import { RouteMesh } from '../world/routeMesh';
 import { RoadNetwork } from '../world/roads';
 import { Landmarks } from '../world/landmarks';
@@ -42,7 +44,7 @@ import { t, type I18nKey } from '../i18n';
 export type RideState = 'loading' | 'riding' | 'paused' | 'finished';
 
 export type RideSource =
-  | { kind: 'gpx'; route: Route }
+  | { kind: 'gpx'; route: Route; world: 'ign' | 'sim' }
   | { kind: 'open'; name: string; lat: number; lon: number };
 
 export interface RideCallbacks {
@@ -85,7 +87,7 @@ export class RideView implements View {
   private path: OpenPath | null = null;
   private net: RoadNetwork;
   private index: RouteIndex | null = null;
-  private world!: WorldStreamer;
+  private world!: WorldLike;
   private routeMesh: RouteMesh | null = null;
   private landmarks: Landmarks;
   private rider: RiderModel;
@@ -217,26 +219,38 @@ export class RideView implements View {
    * Préparation : altitude IGN (parcours GPX), monuments, premières tuiles du monde et,
    * en trajet libre, la route la plus proche du point de départ.
    */
+  /** Monde entièrement simulé (parcours GPX hors des 2 cartes) : terrain et décor inventés. */
+  private get isSim(): boolean {
+    return this.source.kind === 'gpx' && this.source.world === 'sim';
+  }
+
   async prepare(onProgress: (step: I18nKey, p: number) => void): Promise<void> {
     if (this.route) {
-      onProgress('load.elevation', 0);
-      try {
-        const ele = await fetchRouteElevation(this.route, (p) => onProgress('load.elevation', p));
-        this.route.setElevation(ele, 'ign');
-      } catch {
-        // Hors connexion : on garde l'altitude du fichier GPX s'il en contient une.
+      // En monde simulé : pas de données IGN, on garde l'altitude du fichier GPX.
+      if (!this.isSim) {
+        onProgress('load.elevation', 0);
+        try {
+          const ele = await fetchRouteElevation(this.route, (p) => onProgress('load.elevation', p));
+          this.route.setElevation(ele, 'ign');
+        } catch {
+          // Hors connexion : on garde l'altitude du fichier GPX s'il en contient une.
+        }
       }
       this.index = new RouteIndex(this.route);
       this.routeMesh = new RouteMesh(this.route);
       this.scene.add(this.routeMesh.group);
     }
     onProgress('load.world', 0);
-    await this.landmarks.load().catch(() => undefined);
-    this.world = new WorldStreamer(this.track, this.index, this.q, {
-      onRoads: (roads) => this.net.ingest(roads),
-      onTileBuilt: (b) => this.matchSurfaces(b),
-      exclusions: this.landmarks.exclusions,
-    });
+    if (this.isSim) {
+      this.world = new SimStreamer(this.track, this.route, this.index, this.q);
+    } else {
+      await this.landmarks.load().catch(() => undefined);
+      this.world = new WorldStreamer(this.track, this.index, this.q, {
+        onRoads: (roads) => this.net.ingest(roads),
+        onTileBuilt: (b) => this.matchSurfaces(b),
+        exclusions: this.landmarks.exclusions,
+      });
+    }
     this.scene.add(this.world.group);
     const start = this.track.sampleAt(0);
     this.world.update(start.x, start.z, 0, true);

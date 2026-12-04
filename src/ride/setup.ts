@@ -7,6 +7,7 @@ export type WindStrength = 'none' | 'light' | 'strong';
 /** direction du vent par rapport à la route au départ */
 export type WindDir = 'head' | 'cross' | 'tail';
 import type { Difficulty } from './ai/roster';
+import type { RegionId } from '../data/regions';
 
 export interface RideSetup {
   mode: RideMode;
@@ -26,10 +27,16 @@ export interface RideSetup {
   windDir: WindDir;
   /** sortie en groupe : sprints aux pancartes d'entrée de ville */
   signSprints: boolean;
+  /** Mode Balade : carte choisie (null tant qu'aucune n'est sélectionnée) */
+  baladeRegion: RegionId | null;
+  /** Mode Balade : distance visée du parcours généré (km) */
+  baladeKm: number;
+  /** Mode Balade : true = boucle, false = aller-retour */
+  baladeLoop: boolean;
 }
 
 export function defaultSetup(): RideSetup {
-  return { mode: 'free', riders: 6, pace: 0.65, wait: true, relay: true, difficulty: 'equal', raceKm: 20, wind: 'none', windDir: 'cross', signSprints: true };
+  return { mode: 'free', riders: 6, pace: 0.65, wait: true, relay: true, difficulty: 'equal', raceKm: 20, wind: 'none', windDir: 'cross', signSprints: true, baladeRegion: null, baladeKm: 25, baladeLoop: true };
 }
 
 /** Vitesse du vent (m/s) selon la force choisie. */

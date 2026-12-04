@@ -27,7 +27,8 @@ import { buildParams, steadySpeed, airDensity, crrFor, type RiderSetup } from '.
 import { CAM_MODES } from '../render/cameras';
 import { ROUTES, type RouteEntry, type WorldId } from '../data/routes';
 import { START_POINTS } from '../data/startPoints';
-import franceMap from '../data/france-map.json';
+import { REGIONS, regionById, regionForPoints, pointInRegion, type RegionId, type MapRegion } from '../data/regions';
+import { fetchRoadGraph, buildLoop } from '../ride/routeGen';
 import { APP_NAME, QUALITY, type QualityLevel } from '../config';
 import { t, setLang, type I18nKey, type Lang } from '../i18n';
 import { escapeHtml, fmtKm, fmtNum, fmtTime } from './format';
@@ -47,6 +48,12 @@ interface Selection {
   distance: number;
   ascent: number;
   entry?: RouteEntry;
+  /** monde réel (dans une carte) ou entièrement simulé (hors carte) */
+  world: 'ign' | 'sim';
+  /** parcours déjà construit (parcours généré) : évite de reparser le GPX */
+  route?: Route;
+  /** parcours créé par le générateur Balade (pour l'affichage) */
+  generated?: boolean;
 }
 
 /** Départ du trajet libre choisi (point proposé ou adresse recherchée). */
@@ -72,6 +79,8 @@ export class App {
   private selection: Selection | null = null;
   private freeStart: FreeStart | null = null;
   private searchResults: FreeStart[] = [];
+  /** génération de parcours Balade en cours */
+  private generating = false;
   private ride: RideView | null = null;
   private message = '';
   /** sections du profil dépliées */
@@ -193,8 +202,8 @@ export class App {
     const sel = this.selection;
     let source: RideSource | null = null;
     if (sel) {
-      const gpx = parseGpx(sel.gpx, sel.name);
-      source = { kind: 'gpx', route: Route.fromPoints(sel.name, gpx.points) };
+      const route = sel.route ?? Route.fromPoints(sel.name, parseGpx(sel.gpx, sel.name).points);
+      source = { kind: 'gpx', route, world: sel.world };
     } else if (this.freeStart) {
       source = { kind: 'open', ...this.freeStart };
     }
@@ -308,17 +317,15 @@ export class App {
 
   // ----- Onglet « Rouler »
 
+  private get baladeRegion(): MapRegion | null {
+    return regionById(this.setup.baladeRegion) ?? null;
+  }
+
   private renderRideTab(): string {
-    const m = franceMap as { width: number; height: number; lat0: number; minx: number; maxy: number; scale: number; departements: Array<{ code: string; nom: string; d: string }> };
-    const kx = Math.cos((m.lat0 * Math.PI) / 180);
-    const P = (lat: number, lon: number) => [(lon * kx - m.minx) * m.scale, (m.maxy - lat) * m.scale];
-    const hot = new Set(['95', '21', '73', '38']);
     const worlds: WorldId[] = ['valdoise', 'cotedor', 'montagne'];
     const sel = this.selection;
     const su = this.setup;
-    const modes: Array<{ id: RideMode | 'workout'; icon: string }> = [
-      { id: 'free', icon: '🚴' }, { id: 'group', icon: '👥' }, { id: 'race', icon: '🏁' }, { id: 'workout', icon: '📈' },
-    ];
+    const topMode: 'balade' | 'course' = su.mode === 'race' ? 'course' : 'balade';
     const opt = <T extends string | number>(values: readonly T[], cur: T, label: (v: T) => string) =>
       values.map((v) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${escapeHtml(label(v))}</option>`).join('');
     const wind = `
@@ -326,45 +333,45 @@ export class App {
         <label>${t('setup.wind')}<select id="su-wind">${opt(['none', 'light', 'strong'] as const, su.wind, (v) => t(`wind.${v}` as I18nKey))}</select></label>
         <label>${t('setup.windDir')}<select id="su-winddir" ${su.wind === 'none' ? 'disabled' : ''}>${opt(['head', 'cross', 'tail'] as const, su.windDir, (v) => t(`windDir.${v}` as I18nKey))}</select></label>
       </div>`;
-    const settings = su.mode === 'group' ? `
+    const groupSettings = `
+      <label>${t('setup.riders', { n: su.riders, total: su.riders + 1 })}<input type="range" id="su-riders" min="1" max="${MAX_AI}" value="${su.riders}"></label>
+      <label>${t('setup.pace', { p: Math.round(su.pace * 100), w: Math.round(su.pace * this.profile.ftp) })}<input type="range" id="su-pace" min="50" max="90" step="5" value="${Math.round(su.pace * 100)}"></label>
+      <label class="check"><input type="checkbox" id="su-wait" ${su.wait ? 'checked' : ''}> ${t('setup.wait')}</label>
+      <label class="check"><input type="checkbox" id="su-relay" ${su.relay ? 'checked' : ''}> ${t('setup.relay')}</label>
+      <label class="check"><input type="checkbox" id="su-signs" ${su.signSprints ? 'checked' : ''}> ${t('setup.signSprints')}</label>`;
+    const region = this.baladeRegion;
+    const baladeSettings = `
       <div class="mode-settings">
-        <label>${t('setup.riders', { n: su.riders, total: su.riders + 1 })}<input type="range" id="su-riders" min="1" max="${MAX_AI}" value="${su.riders}"></label>
-        <label>${t('setup.pace', { p: Math.round(su.pace * 100), w: Math.round(su.pace * this.profile.ftp) })}<input type="range" id="su-pace" min="50" max="90" step="5" value="${Math.round(su.pace * 100)}"></label>
-        <label class="check"><input type="checkbox" id="su-wait" ${su.wait ? 'checked' : ''}> ${t('setup.wait')}</label>
-        <label class="check"><input type="checkbox" id="su-relay" ${su.relay ? 'checked' : ''}> ${t('setup.relay')}</label>
-        <label class="check"><input type="checkbox" id="su-signs" ${su.signSprints ? 'checked' : ''}> ${t('setup.signSprints')}</label>
+        <div class="seg two">
+          <button data-balade="free" class="${su.mode === 'free' ? 'sel' : ''}">${t('balade.solo')}</button>
+          <button data-balade="group" class="${su.mode === 'group' ? 'sel' : ''}">${t('balade.group')}</button>
+        </div>
+        ${su.mode === 'group' ? groupSettings : ''}
         ${wind}
-      </div>` : su.mode === 'race' ? `
+      </div>
+      <h3>${t('balade.where')}</h3>
+      <div class="tiles region-tiles">${REGIONS.map((r) => `
+        <button class="tile ${su.baladeRegion === r.id ? 'sel' : ''}" data-region="${r.id}">
+          <span class="ico">🗺️</span><b>${escapeHtml(t(r.nameKey))}</b><small>${escapeHtml(t(r.subKey))}</small>
+        </button>`).join('')}
+      </div>
+      ${region ? this.renderBaladeStart(region, opt) : `<p class="hint">${t('balade.pickRegion')}</p>`}`;
+    const courseSettings = `
       <div class="mode-settings">
         <div class="seg">${(Object.keys(DIFFICULTY_RANGE) as Difficulty[]).map((d) => `<button data-level="${d}" class="${su.difficulty === d ? 'sel' : ''}">${t(`level.${d}` as I18nKey)}<small>${Math.round(DIFFICULTY_RANGE[d][0] * 100)}–${Math.round(DIFFICULTY_RANGE[d][1] * 100)} % FTP</small></button>`).join('')}</div>
         <label>${t('setup.rivals', { n: su.riders, total: su.riders + 1 })}<input type="range" id="su-riders" min="1" max="${MAX_AI}" value="${su.riders}"></label>
         <label>${t('setup.raceKm')}<select id="su-km">${opt([5, 10, 20, 30, 40] as const, su.raceKm as 5, (v) => `${v} km`)}</select></label>
         <p class="hint">${t('setup.raceHint')}</p>
         ${wind}
-      </div>` : `<div class="mode-settings">${wind}</div>`;
+      </div>`;
     return `
       <h2 class="panel-title">${t('ride.what')}</h2>
-      <div class="tiles">${modes.map((md) => `
-        <button class="tile ${su.mode === md.id ? 'sel' : ''}" data-mode="${md.id}" ${md.id === 'workout' ? 'disabled' : ''}>
-          <span class="ico">${md.icon}</span><b>${t(`mode.${md.id}` as I18nKey)}</b><small>${t(`mode.${md.id}.sub` as I18nKey)}</small>
-        </button>`).join('')}
+      <div class="tiles">
+        <button class="tile ${topMode === 'balade' ? 'sel' : ''}" data-top="balade"><span class="ico">🚴</span><b>${t('top.balade')}</b><small>${t('top.balade.sub')}</small></button>
+        <button class="tile ${topMode === 'course' ? 'sel' : ''}" data-top="course"><span class="ico">🏁</span><b>${t('top.course')}</b><small>${t('top.course.sub')}</small></button>
       </div>
-      ${settings}
-      <h3>${t('ride.where')}</h3>
-      <svg class="france" viewBox="0 0 ${m.width} ${m.height}" role="img" aria-label="France">
-        ${m.departements.map((d) => `<path d="${d.d}" class="${hot.has(d.code) ? 'hot' : ''}"><title>${escapeHtml(d.nom)}</title></path>`).join('')}
-        ${ROUTES.map((r) => {
-          const [x, y] = P(r.lat, r.lon);
-          return `<g class="marker ${sel?.entry?.id === r.id ? 'sel' : ''}" data-route="${r.id}" transform="translate(${x.toFixed(1)},${y.toFixed(1)})"><circle r="13"/><circle r="5" class="dot"/></g>`;
-        }).join('')}
-      </svg>
-      <details class="pf-sec" ${this.freeStart || !sel ? 'open' : ''}><summary>${t('free.title')}</summary><div class="pf-body">
-        <p class="hint">${t('free.hint')}</p>
-        ${[...worlds, 'paris' as const].map((w) => `<div class="starts"><b>${t(`world.${w}` as I18nKey)}</b>${START_POINTS.filter((s) => s.world === w).map((s) => `<button data-start="${s.id}" class="chip ${this.freeStart?.name === s.name ? 'sel' : ''}">${escapeHtml(s.name)}</button>`).join('')}</div>`).join('')}
-        <form class="search" id="free-search"><input type="search" id="free-q" placeholder="${t('free.search')}" autocomplete="off"><button type="submit">${t('free.go')}</button></form>
-        ${this.searchResults.length ? `<div class="starts">${this.searchResults.map((r, i) => `<button data-res="${i}" class="chip ${this.freeStart?.name === r.name ? 'sel' : ''}">${escapeHtml(r.name)}</button>`).join('')}</div>` : ''}
-      </div></details>
-      <details class="pf-sec" ${sel ? 'open' : ''}><summary>${t('ride.routes')}</summary><div class="pf-body">
+      ${topMode === 'balade' ? baladeSettings : courseSettings}
+      <details class="pf-sec" ${sel?.entry ? 'open' : ''}><summary>${t('ride.routes')}</summary><div class="pf-body">
         ${worlds.map((w) => `
           <h4 class="sub">${t(`world.${w}` as I18nKey)}</h4>
           <ul class="routes">${ROUTES.filter((r) => r.world === w).map((r) => `
@@ -375,6 +382,29 @@ export class App {
         <p class="hint">${t('ride.importHint')}</p>
         ${sel && sel.distance > 100000 ? `<p class="warn">${t('ride.tooLong', { km: fmtKm(sel.distance, 0) })}</p>` : ''}
       </div></details>`;
+  }
+
+  /** Bloc de choix du départ et de génération d'un parcours Balade, pour la carte choisie. */
+  private renderBaladeStart(region: MapRegion, opt: <T extends string | number>(values: readonly T[], cur: T, label: (v: T) => string) => string): string {
+    const su = this.setup;
+    const sel = this.selection;
+    const presets = START_POINTS.filter((s) => pointInRegion(s.lat, s.lon, region));
+    const centerName = `${t(region.nameKey)} — ${t('balade.center')}`;
+    return `<div class="pf-body balade-start">
+      <p class="hint">${t('balade.pickStart')}</p>
+      <div class="starts">
+        <button data-center class="chip ${this.freeStart?.name === centerName ? 'sel' : ''}">${escapeHtml(t('balade.center'))}</button>
+        ${presets.map((s) => `<button data-start="${s.id}" class="chip ${this.freeStart?.name === s.name ? 'sel' : ''}">${escapeHtml(s.name)}</button>`).join('')}
+      </div>
+      <form class="search" id="free-search"><input type="search" id="free-q" placeholder="${t('free.search')}" autocomplete="off"><button type="submit">${t('free.go')}</button></form>
+      ${this.searchResults.length ? `<div class="starts">${this.searchResults.map((r, i) => `<button data-res="${i}" class="chip ${this.freeStart?.name === r.name ? 'sel' : ''}">${escapeHtml(r.name)}</button>`).join('')}</div>` : ''}
+      <div class="grid2">
+        <label>${t('balade.distance')}<select id="su-balkm">${opt([10, 15, 25, 40, 60] as const, su.baladeKm as 10, (v) => `${v} km`)}</select></label>
+        <label>${t('balade.type')}<select id="su-balloop">${opt(['loop', 'outback'] as const, su.baladeLoop ? 'loop' : 'outback', (v) => t(`balade.${v}` as I18nKey))}</select></label>
+      </div>
+      <button class="primary wide" id="bal-gen" ${this.freeStart && !this.generating ? '' : 'disabled'}>${this.generating ? t('balade.generating') : t('balade.generate')}</button>
+      ${sel?.generated ? `<p class="hint">${t('balade.generated', { km: fmtKm(sel.distance, 1) })}</p>` : ''}
+    </div>`;
   }
 
   private bindRideTab(): void {
@@ -397,7 +427,7 @@ export class App {
       e.preventDefault();
       const q = $<HTMLInputElement>(this.ui, '#free-q').value.trim();
       if (q.length < 3) return;
-      this.searchResults = await searchPlaces(q).catch(() => []);
+      this.searchResults = await searchPlaces(q, this.baladeRegion).catch(() => []);
       this.message = this.searchResults.length ? '' : t('free.notFound');
       this.renderHome();
     });
@@ -407,9 +437,38 @@ export class App {
       writeSave(this.save);
       if (rerender) this.renderHome();
     };
-    this.ui.querySelectorAll<HTMLElement>('[data-mode]').forEach((el) =>
-      el.addEventListener('click', () => saveSetup({ mode: el.dataset.mode as RideMode })),
+    // choix de haut niveau : Balade (solo/groupe) ou Course
+    this.ui.querySelectorAll<HTMLElement>('[data-top]').forEach((el) =>
+      el.addEventListener('click', () => {
+        const top = el.dataset.top;
+        if (top === 'course') saveSetup({ mode: 'race' });
+        else saveSetup({ mode: this.setup.mode === 'race' ? 'free' : this.setup.mode });
+      }),
     );
+    // Balade : solo ou en groupe
+    this.ui.querySelectorAll<HTMLElement>('[data-balade]').forEach((el) =>
+      el.addEventListener('click', () => saveSetup({ mode: el.dataset.balade as RideMode })),
+    );
+    // choix de la carte
+    this.ui.querySelectorAll<HTMLElement>('[data-region]').forEach((el) =>
+      el.addEventListener('click', () => {
+        this.selection = null;
+        this.freeStart = null;
+        this.searchResults = [];
+        saveSetup({ baladeRegion: el.dataset.region as RegionId });
+      }),
+    );
+    // départ au centre de la carte
+    $(this.ui, '[data-center]')?.addEventListener('click', () => {
+      const r = this.baladeRegion;
+      if (!r) return;
+      this.freeStart = { name: `${t(r.nameKey)} — ${t('balade.center')}`, lat: r.center.lat, lon: r.center.lon };
+      this.selection = null;
+      this.renderHome();
+    });
+    $<HTMLSelectElement>(this.ui, '#su-balkm')?.addEventListener('change', (e) => saveSetup({ baladeKm: Number((e.target as HTMLSelectElement).value) }, false));
+    $<HTMLSelectElement>(this.ui, '#su-balloop')?.addEventListener('change', (e) => saveSetup({ baladeLoop: (e.target as HTMLSelectElement).value === 'loop' }, false));
+    $(this.ui, '#bal-gen')?.addEventListener('click', () => this.generateBalade());
     this.ui.querySelectorAll<HTMLElement>('[data-level]').forEach((el) =>
       el.addEventListener('click', () => saveSetup({ difficulty: el.dataset.level as Difficulty })),
     );
@@ -454,6 +513,33 @@ export class App {
     }
   }
 
+  /** Génère un parcours Balade (boucle ou aller-retour) de la distance choisie depuis le départ. */
+  private async generateBalade(): Promise<void> {
+    const region = this.baladeRegion;
+    const start = this.freeStart;
+    if (!region || !start || this.generating) return;
+    this.generating = true;
+    this.message = '';
+    this.renderHome();
+    try {
+      const km = this.setup.baladeKm;
+      const { net } = await fetchRoadGraph(start, km);
+      const res = buildLoop(net, start, km, { loop: this.setup.baladeLoop });
+      if (!res) {
+        this.message = t('balade.failed');
+      } else {
+        const name = `${t('top.balade')} ${km} km — ${start.name}`;
+        const route = Route.fromPoints(name, res.points);
+        this.selection = { name, gpx: '', distance: route.length, ascent: route.totalAscent, world: 'ign', route, generated: true };
+      }
+    } catch {
+      this.message = t('balade.failed');
+    } finally {
+      this.generating = false;
+      this.renderHome();
+    }
+  }
+
   private selectGpx(text: string, fallbackName: string, entry?: RouteEntry): void {
     const gpx = parseGpx(text, fallbackName);
     this.message = '';
@@ -462,11 +548,14 @@ export class App {
       this.renderHome();
       return;
     }
-    const outside = gpx.points.some((p) => p.lat < 41 || p.lat > 51.3 || p.lon < -5.3 || p.lon > 9.8);
-    if (outside) this.message = t('err.outside');
+    // Dans une des 2 cartes → vraies données IGN ; sinon → monde entièrement simulé.
+    const region = regionForPoints(gpx.points);
+    const world: 'ign' | 'sim' = region ? 'ign' : 'sim';
+    if (!region) this.message = t('ride.simWorld');
     try {
       const route = Route.fromPoints(entry?.name ?? gpx.name, gpx.points);
-      this.selection = { name: entry?.name ?? gpx.name, gpx: text, distance: route.length, ascent: route.totalAscent, entry };
+      this.selection = { name: entry?.name ?? gpx.name, gpx: text, distance: route.length, ascent: route.totalAscent, entry, world, route };
+      this.freeStart = null;
     } catch {
       this.message = t('err.gpx');
     }
@@ -1188,10 +1277,16 @@ function roadEffectHtml(p: Profile): string {
     <small>${t('effect.hint')} (km/h)</small>`;
 }
 
-/** Recherche d'une adresse ou d'un lieu en France (service de géocodage de l'IGN). */
-async function searchPlaces(q: string): Promise<FreeStart[]> {
-  const url = `https://data.geopf.fr/geocodage/search?${new URLSearchParams({ q, limit: '6' })}`;
+/** Recherche d'une adresse ou d'un lieu en France (service de géocodage de l'IGN), biaisée sur la carte. */
+async function searchPlaces(q: string, region?: MapRegion | null): Promise<FreeStart[]> {
+  const params: Record<string, string> = { q, limit: '8' };
+  // Biais vers le centre de la carte choisie, pour remonter les lieux proches en premier.
+  if (region) { params.lon = String(region.center.lon); params.lat = String(region.center.lat); }
+  const url = `https://data.geopf.fr/geocodage/search?${new URLSearchParams(params)}`;
   const res = await fetch(url);
   const json = (await res.json()) as { features?: Array<{ geometry: { coordinates: [number, number] }; properties: { label?: string } }> };
-  return (json.features ?? []).map((f) => ({ name: f.properties.label ?? q, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1] }));
+  let out = (json.features ?? []).map((f) => ({ name: f.properties.label ?? q, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1] }));
+  // On ne garde que les lieux dans la carte (sinon le parcours sortirait de la zone de jeu).
+  if (region) out = out.filter((p) => pointInRegion(p.lat, p.lon, region));
+  return out.slice(0, 6);
 }
