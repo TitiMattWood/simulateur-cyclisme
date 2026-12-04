@@ -1240,6 +1240,12 @@ export class RiderModel {
       own.push(skin);
       const fork = look.forkColor && look.finish !== 'photo' ? (look.finish === 'matte' ? lam(look.forkColor) : shiny(look.forkColor, 80, '#777777')) : null;
       buildOutlineFrame(bike, ol, P, R, skin, fork, mFrame, headBot);
+      // Douille/pivot plein : le bord extrudé du triangle avant est trop fin pour combler
+      // l'espace entre le té de fourche et la potence ; on ajoute une vraie douille, dans le
+      // prolongement du cache-entretoises (même matière mFrame).
+      const ht = new THREE.Mesh(D > 2 ? AIRFOIL : HEAD_TUBE, mFrame);
+      place(ht, headBot.clone().add(V(0.004, -0.012)), headTop.clone().add(V(-0.004, 0.012)), T * (D > 2 ? 1.5 : 1.6), D > 2 ? 1.9 : 1);
+      bike.add(ht);
     }
     else {
     // triangle avant

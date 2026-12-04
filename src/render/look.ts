@@ -98,6 +98,24 @@ export function paintFor(a: Pick<Appearance, 'paints'>, frame: FrameId): BikePai
   return a.paints?.[frame] ?? DEFAULT_PAINTS[frame];
 }
 
+/**
+ * Migration : les vélos restés dans leur coloris d'origine affichent désormais leur VRAIE PHOTO
+ * (finition « photo »), comme le gravel. On ne touche pas aux vélos que le joueur a repeints :
+ * s'il a choisi une couleur personnalisée, sa peinture est conservée (il peut revenir à « photo »
+ * quand il veut). Le VTT n'a pas de photo, on le laisse en peinture.
+ */
+export function photoDefaulted(ap: Appearance, frame: FrameId): Appearance {
+  const stock = (f: FrameId, c?: string) =>
+    !!c && (c.toLowerCase() === DEFAULT_PAINTS[f].frameColor.toLowerCase() || c.toLowerCase() === FRAME_DEFAULT[f].toLowerCase());
+  const toPhoto = (f: FrameId, p: BikePaint): BikePaint =>
+    f !== 'mtb' && p.finish === 'gloss' && stock(f, p.frameColor) ? { ...p, finish: 'photo' } : p;
+  const top = toPhoto(frame, { frameColor: ap.frameColor, frameColor2: ap.frameColor2, finish: ap.finish, tireWall: 'tan' }).finish;
+  const paints = ap.paints
+    ? Object.fromEntries(Object.entries(ap.paints).map(([f, p]) => [f, p ? toPhoto(f as FrameId, p) : p]))
+    : ap.paints;
+  return { ...ap, finish: top, ...(paints ? { paints } : {}) };
+}
+
 /** Teints proposés, du plus clair au plus foncé. */
 export const SKIN_TONES = ['#f6d7c3', '#eac1a2', '#d9a37f', '#bf8460', '#9a6343', '#6e4630', '#4a2f22'];
 /** Couleurs de cheveux proposées. */
@@ -141,7 +159,8 @@ export function defaultAppearance(frame: FrameId = 'climb'): Appearance {
     frameColor: FRAME_DEFAULT[frame],
     frameColor2: '#f1f1f1',
     forkColor: '',
-    finish: 'gloss',
+    // par défaut le vélo affiche sa vraie photo d'origine (le joueur peut le repeindre ensuite)
+    finish: frame === 'mtb' ? 'matte' : 'photo',
     groupset: 'black',
     barTape: '#1a1a1a',
     tireWall: 'black',

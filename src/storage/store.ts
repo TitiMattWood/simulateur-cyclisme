@@ -10,7 +10,7 @@ import { DEFAULT_DRIVETRAIN, type Drivetrain } from '../physics/gears';
 import type { RideSummary } from '../ride/recorder';
 import type { QualityLevel } from '../config';
 import type { Lang } from '../i18n';
-import { defaultAppearance, type Appearance } from '../render/look';
+import { defaultAppearance, photoDefaulted, type Appearance } from '../render/look';
 import { defaultSetup, type RideSetup } from '../ride/setup';
 import type { Difficulty } from '../ride/ai/roster';
 import { MAX_AI } from '../ride/ai/peloton';
@@ -127,7 +127,7 @@ function normalize(raw: unknown): SaveData {
       ...(r.profile ?? {}),
       kit: { ...base.profile.kit, ...(r.profile?.kit ?? {}) },
       drivetrain: { ...base.profile.drivetrain, ...(r.profile?.drivetrain ?? {}) },
-      appearance: { ...base.profile.appearance, ...migrated, ...(rp.appearance ?? {}) },
+      appearance: photoDefaulted({ ...base.profile.appearance, ...migrated, ...(rp.appearance ?? {}) }, rp.frame ?? 'climb'),
       rideSetup: { ...base.profile.rideSetup, ...migrateSetup(rp.rideSetup ?? {}) },
     },
     history: Array.isArray(r.history) ? r.history : [],
