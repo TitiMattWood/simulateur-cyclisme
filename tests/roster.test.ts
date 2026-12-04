@@ -4,6 +4,29 @@ import { Peloton } from '../src/ride/ai/peloton';
 import { defaultSetup } from '../src/ride/setup';
 import { importBackup } from '../src/storage/store';
 
+describe('composition par équipes (course unique)', () => {
+  it('place le joueur dans son équipe et fait T − 1 IA réparties sur N équipes', () => {
+    const roster = buildRoster({ seed: 5, teams: 4, ridersTotal: 16, difficulty: 'equal', playerFtp: 250, playerTeam: 'desert' });
+    expect(roster.length).toBe(15); // 16 coureurs − le joueur
+    const teams = new Set(roster.map((r) => r.teamId));
+    expect(teams.size).toBe(4);
+    expect(teams.has('desert')).toBe(true);
+    // l'équipe du joueur a des coéquipiers marqués, les autres non
+    const mates = roster.filter((r) => r.isTeammate);
+    expect(mates.length).toBeGreaterThan(0);
+    expect(mates.every((r) => r.teamId === 'desert')).toBe(true);
+    // chaque équipe ≤ 6 coureurs
+    for (const t of teams) expect(roster.filter((r) => r.teamId === t).length).toBeLessThanOrEqual(6);
+  });
+
+  it('joueur sans équipe : T − 1 IA, toutes adversaires', () => {
+    const roster = buildRoster({ seed: 9, teams: 3, ridersTotal: 12, difficulty: 'equal', playerFtp: 250, playerTeam: '' });
+    expect(roster.length).toBe(11);
+    expect(roster.every((r) => !r.isTeammate)).toBe(true);
+    expect(new Set(roster.map((r) => r.teamId)).size).toBe(3);
+  });
+});
+
 describe('difficulté des adversaires', () => {
   it.each(Object.keys(DIFFICULTY_RANGE) as Difficulty[])('FTP de %s dans la plage, bien réparties', (d) => {
     const [lo, hi] = DIFFICULTY_RANGE[d];

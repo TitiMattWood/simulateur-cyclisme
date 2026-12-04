@@ -3,6 +3,8 @@
  * groupe ou de la course, et vent (pour l'aspiration et la bordure).
  */
 export type RideMode = 'free' | 'group' | 'race';
+/** type d'épreuve en course : étape classique (en ligne) ou contre-la-montre */
+export type RaceType = 'road' | 'tt';
 export type WindStrength = 'none' | 'light' | 'strong';
 /** direction du vent par rapport à la route au départ */
 export type WindDir = 'head' | 'cross' | 'tail';
@@ -33,10 +35,28 @@ export interface RideSetup {
   baladeKm: number;
   /** Mode Balade : true = boucle, false = aller-retour */
   baladeLoop: boolean;
+  /** Course unique : nombre d'équipes engagées */
+  raceTeams: number;
+  /** Course unique : nombre total de coureurs, joueur compris (≤ 30) */
+  raceRidersTotal: number;
+  /** Course unique : étape classique (en ligne) ou contre-la-montre */
+  raceType: RaceType;
 }
 
 export function defaultSetup(): RideSetup {
-  return { mode: 'free', riders: 6, pace: 0.65, wait: true, relay: true, difficulty: 'equal', raceKm: 20, wind: 'none', windDir: 'cross', signSprints: true, baladeRegion: null, baladeKm: 25, baladeLoop: true };
+  return { mode: 'free', riders: 6, pace: 0.65, wait: true, relay: true, difficulty: 'equal', raceKm: 20, wind: 'none', windDir: 'cross', signSprints: true, baladeRegion: null, baladeKm: 25, baladeLoop: true, raceTeams: 4, raceRidersTotal: 16, raceType: 'road' };
+}
+
+/** Répartit `total` coureurs sur `parts` équipes (≤ `maxPer` chacune), le plus équitablement possible. */
+export function teamSizes(total: number, parts: number, maxPer = 6): number[] {
+  const s = new Array(Math.max(1, parts)).fill(0);
+  let left = Math.min(total, s.length * maxPer);
+  let k = 0;
+  while (left > 0) {
+    if (s[k] < maxPer) { s[k]++; left--; }
+    k = (k + 1) % s.length;
+  }
+  return s;
 }
 
 /** Vitesse du vent (m/s) selon la force choisie. */

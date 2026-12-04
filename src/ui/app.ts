@@ -36,7 +36,7 @@ import { WHEELS, WHEEL_ORDER, wheelAllowed, defaultWheelFor, wheelEffect, type F
 import { CHAINRINGS, CASSETTES, TIRES, type TireId } from '../physics/gears';
 import { profileFrom, genericProfile } from '../physics/marginalGains';
 import { garageHtml, wheelsLegal, frameLegal, bestCombo, type GarageState } from './garagePanel';
-import type { RideMode, RideSetup } from '../ride/setup';
+import { teamSizes, type RideMode, type RideSetup, type RaceType } from '../ride/setup';
 import type { RankEntry } from '../ride/ai/peloton';
 
 /** onglets ; « garage » est l'écran de choix du matériel avant une course (hors barre d'onglets) */
@@ -244,7 +244,8 @@ export class App {
       : genericProfile(this.setup.raceKm);
     const st: GarageState = {
       name: source.kind === 'gpx' ? source.route.name : source.name,
-      profile, generic: source.kind !== 'gpx', roadRace: this.setup.mode === 'race',
+      // en contre-la-montre, le vélo de CLM et les roues pleines sont autorisés (roadRace = false)
+      profile, generic: source.kind !== 'gpx', roadRace: this.setup.mode === 'race' && this.setup.raceType !== 'tt',
       frame: p.frame, wheels: p.wheels, refFrame: p.frame, refWheels: p.wheels,
       power: 0.8 * p.ftp,
       rider: { weightKg: p.weightKg, heightCm: p.heightCm, kit: p.kit },
@@ -340,6 +341,15 @@ export class App {
       <label class="check"><input type="checkbox" id="su-relay" ${su.relay ? 'checked' : ''}> ${t('setup.relay')}</label>
       <label class="check"><input type="checkbox" id="su-signs" ${su.signSprints ? 'checked' : ''}> ${t('setup.signSprints')}</label>`;
     const region = this.baladeRegion;
+    // Bloc commun « carte + départ + génération » (Balade et Course).
+    const mapBlock = (titleKey: I18nKey) => `
+      <h3>${t(titleKey)}</h3>
+      <div class="tiles region-tiles">${REGIONS.map((r) => `
+        <button class="tile ${su.baladeRegion === r.id ? 'sel' : ''}" data-region="${r.id}">
+          <span class="ico">🗺️</span><b>${escapeHtml(t(r.nameKey))}</b><small>${escapeHtml(t(r.subKey))}</small>
+        </button>`).join('')}
+      </div>
+      ${region ? this.renderBaladeStart(region, opt) : `<p class="hint">${t('balade.pickRegion')}</p>`}`;
     const baladeSettings = `
       <div class="mode-settings">
         <div class="seg two">
@@ -349,21 +359,19 @@ export class App {
         ${su.mode === 'group' ? groupSettings : ''}
         ${wind}
       </div>
-      <h3>${t('balade.where')}</h3>
-      <div class="tiles region-tiles">${REGIONS.map((r) => `
-        <button class="tile ${su.baladeRegion === r.id ? 'sel' : ''}" data-region="${r.id}">
-          <span class="ico">🗺️</span><b>${escapeHtml(t(r.nameKey))}</b><small>${escapeHtml(t(r.subKey))}</small>
-        </button>`).join('')}
-      </div>
-      ${region ? this.renderBaladeStart(region, opt) : `<p class="hint">${t('balade.pickRegion')}</p>`}`;
+      ${mapBlock('balade.where')}`;
+    const sizes = teamSizes(su.raceRidersTotal, su.raceTeams);
+    const effTotal = sizes.reduce((a, b) => a + b, 0);
     const courseSettings = `
       <div class="mode-settings">
+        <div class="seg">${(['road', 'tt'] as RaceType[]).map((rt) => `<button data-racetype="${rt}" class="${su.raceType === rt ? 'sel' : ''}">${t(`race.${rt}` as I18nKey)}<small>${t(`race.${rt}.sub` as I18nKey)}</small></button>`).join('')}</div>
         <div class="seg">${(Object.keys(DIFFICULTY_RANGE) as Difficulty[]).map((d) => `<button data-level="${d}" class="${su.difficulty === d ? 'sel' : ''}">${t(`level.${d}` as I18nKey)}<small>${Math.round(DIFFICULTY_RANGE[d][0] * 100)}–${Math.round(DIFFICULTY_RANGE[d][1] * 100)} % FTP</small></button>`).join('')}</div>
-        <label>${t('setup.rivals', { n: su.riders, total: su.riders + 1 })}<input type="range" id="su-riders" min="1" max="${MAX_AI}" value="${su.riders}"></label>
-        <label>${t('setup.raceKm')}<select id="su-km">${opt([5, 10, 20, 30, 40] as const, su.raceKm as 5, (v) => `${v} km`)}</select></label>
-        <p class="hint">${t('setup.raceHint')}</p>
-        ${wind}
-      </div>`;
+        <label>${t('setup.teams', { n: su.raceTeams })}<input type="range" id="su-teams" min="2" max="8" value="${su.raceTeams}"></label>
+        <label>${t('setup.total', { n: su.raceRidersTotal })}<input type="range" id="su-total" min="4" max="30" value="${su.raceRidersTotal}"></label>
+        <p class="hint" id="comp-hint">${t('setup.composition', { teams: su.raceTeams, total: effTotal })}</p>
+        <p class="hint">${t('course.weather')}</p>
+      </div>
+      ${mapBlock('course.where')}`;
     return `
       <h2 class="panel-title">${t('ride.what')}</h2>
       <div class="tiles">
@@ -472,6 +480,26 @@ export class App {
     this.ui.querySelectorAll<HTMLElement>('[data-level]').forEach((el) =>
       el.addEventListener('click', () => saveSetup({ difficulty: el.dataset.level as Difficulty })),
     );
+    // type de course : étape classique ou contre-la-montre
+    this.ui.querySelectorAll<HTMLElement>('[data-racetype]').forEach((el) =>
+      el.addEventListener('click', () => saveSetup({ raceType: el.dataset.racetype as RaceType })),
+    );
+    // composition de la course : nb d'équipes et total de coureurs (mise à jour en direct)
+    const updateComposition = () => {
+      const sizes = teamSizes(this.setup.raceRidersTotal, this.setup.raceTeams);
+      const hint = $(this.ui, '#comp-hint');
+      if (hint) hint.textContent = t('setup.composition', { teams: this.setup.raceTeams, total: sizes.reduce((a, b) => a + b, 0) });
+    };
+    const raceRange = (id: string, key: 'raceTeams' | 'raceRidersTotal', labelKey: I18nKey) => {
+      const el = $<HTMLInputElement>(this.ui, `#${id}`);
+      el?.addEventListener('input', () => {
+        saveSetup({ [key]: Number(el.value) } as Partial<RideSetup>, false);
+        (el.parentElement!.firstChild as ChildNode).textContent = t(labelKey, { n: el.value });
+        updateComposition();
+      });
+    };
+    raceRange('su-teams', 'raceTeams', 'setup.teams');
+    raceRange('su-total', 'raceRidersTotal', 'setup.total');
     const range = (id: string, apply: (v: number) => Partial<RideSetup>) => {
       const el = $<HTMLInputElement>(this.ui, `#${id}`);
       el?.addEventListener('input', () => {
@@ -528,7 +556,7 @@ export class App {
       if (!res) {
         this.message = t('balade.failed');
       } else {
-        const name = `${t('top.balade')} ${km} km — ${start.name}`;
+        const name = `${km} km — ${start.name}`;
         const route = Route.fromPoints(name, res.points);
         this.selection = { name, gpx: '', distance: route.length, ascent: route.totalAscent, world: 'ign', route, generated: true };
       }

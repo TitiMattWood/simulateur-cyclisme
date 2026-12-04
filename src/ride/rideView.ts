@@ -16,6 +16,8 @@ import { aiLook } from './ai/looks';
 import { teamById } from '../data/teams';
 import { Peloton, type RankEntry, type PelotonEnv } from './ai/peloton';
 import { defaultSetup, WIND_SPEED, type RideSetup } from './setup';
+import { sunPosition, skyLook, type SkyWeather } from '../world/daylight';
+import { fetchWeather, windVector } from '../geo/weather';
 import { RaceHud } from '../ui/raceHud';
 import { SignSprints, SPRINT_DISTANCE, SPRINT_XP } from './signSprint';
 import { lookFromProfile, type RiderLook } from '../render/look';
@@ -97,8 +99,14 @@ export class RideView implements View {
   private hud: Hud | null = null;
   private sky: Sky;
   private sun: THREE.DirectionalLight;
+  private hemi!: THREE.HemisphereLight;
   /** direction du soleil (vers le soleil) */
   private sunDir = new THREE.Vector3(-0.45, 0.62, 0.35).normalize();
+  /** coordonnées de la sortie (pour l'heure solaire et la météo) */
+  private lat = 48.85;
+  private lon = 2.35;
+  private disposed = false;
+  private weatherAbort = new AbortController();
   /** halo léger en extérieur (reflets du soleil sur les jantes, ciel) */
   readonly bloom = { strength: 0.18, radius: 0.4, threshold: 1.6 };
   readonly exposure = 0.78;
@@ -174,7 +182,8 @@ export class RideView implements View {
     s.add(this.sky);
     s.fog = new THREE.Fog(this.horizon, q.nearRadius * 0.9, q.farRadius * 1.05);
     s.background = this.horizon;
-    s.add(new THREE.HemisphereLight('#bcd6ff', '#55613a', 0.85));
+    this.hemi = new THREE.HemisphereLight('#bcd6ff', '#55613a', 0.85);
+    s.add(this.hemi);
     // Soleil : il suit le cycliste pour que son ombre (et celle des IA) reste nette.
     this.sun = new THREE.DirectionalLight('#fff0d6', 2.4);
     if (q.rideShadows) {
@@ -280,9 +289,51 @@ export class RideView implements View {
     this.routeMesh?.update(0);
     this.hud = new Hud(this.overlay, this.track, this.path ? { net: this.net, path: this.path } : null);
     this.setupWindAndAi();
+    this.initWeatherAndDaylight();
     window.addEventListener('keydown', this.keyDown);
     window.addEventListener('keyup', this.keyUp);
     this.state = 'riding';
+  }
+
+  /**
+   * Éclairage selon l'heure locale (jour/nuit) tout de suite, puis météo réelle du jour en tâche
+   * de fond : couverture nuageuse et pluie sur le ciel, et vent réel en course.
+   */
+  private initWeatherAndDaylight(): void {
+    this.lat = this.track.proj.lat0;
+    this.lon = this.track.proj.lon0;
+    this.applyDaylight({ cloud: 0, rain: false });
+    fetchWeather(this.lat, this.lon, this.weatherAbort.signal).then((w) => {
+      if (this.disposed || !w) return;
+      this.applyDaylight({ cloud: w.cloud, rain: w.rain });
+      // vent réel du jour en course (en balade, on garde le réglage manuel du vent)
+      if (this.setup.mode === 'race') {
+        const v = windVector(w.windFrom, w.windSpeed);
+        this.wind.x = v.x;
+        this.wind.z = v.z;
+      }
+    }).catch(() => undefined);
+  }
+
+  /** Applique l'heure solaire + la météo au soleil, à l'ambiance, au ciel et au brouillard. */
+  private applyDaylight(w: SkyWeather): void {
+    const look = skyLook(sunPosition(new Date(), this.lat, this.lon), w);
+    this.sunDir.set(look.sunDir[0], look.sunDir[1], look.sunDir[2]);
+    const su = this.sky.material.uniforms;
+    su.sunPosition.value.copy(this.sunDir);
+    su.turbidity.value = look.turbidity;
+    su.rayleigh.value = look.rayleigh;
+    su.mieCoefficient.value = look.mie;
+    this.sun.color.set(look.sunColor);
+    this.sun.intensity = look.sunIntensity;
+    this.hemi.color.set(look.hemiSky);
+    this.hemi.groundColor.set(look.hemiGround);
+    this.hemi.intensity = look.hemiIntensity;
+    // éclairage d'ambiance par image (sol, herbe, décor) : fort le jour, très faible la nuit
+    this.scene.environmentIntensity = 0.45 * (0.1 + 0.9 * look.daylight);
+    this.horizon.set(look.horizon);
+    if (this.scene.fog) (this.scene.fog as THREE.Fog).color.copy(this.horizon);
+    this.scene.background = this.horizon;
   }
 
   /**
@@ -773,6 +824,8 @@ export class RideView implements View {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.weatherAbort.abort();
     window.removeEventListener('keydown', this.keyDown);
     window.removeEventListener('keyup', this.keyUp);
     this.hud?.dispose();

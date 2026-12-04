@@ -165,6 +165,8 @@ export class Peloton {
   /** ralentissement léger de la tête quand le joueur décroche de quelques mètres (0 à 1) */
   private ease = 0;
   private elapsed = 0;
+  /** contre-la-montre : chacun roule seul, sans aspiration, classé au temps */
+  readonly tt: boolean;
   private rnd: () => number;
   private pending: PelotonEvent[] = [];
   private decideT = 0;
@@ -182,11 +184,13 @@ export class Peloton {
     opts: PelotonOptions = {},
   ) {
     this.rnd = rng(seed);
+    this.tt = setup.mode === 'race' && setup.raceType === 'tt';
     const n = Math.max(1, Math.min(MAX_AI - (opts.roster ? 0 : Math.max(0, opts.teammates ?? 0)), Math.round(setup.riders)));
-    const roster = opts.roster ?? buildRoster({
-      seed, opponents: n, difficulty: setup.difficulty, playerFtp,
-      playerTeam: opts.playerTeam ?? '', teammates: opts.teammates ?? 0,
-    });
+    const roster = opts.roster ?? (setup.mode === 'race'
+      // course unique : N équipes, total de coureurs (joueur compris)
+      ? buildRoster({ seed, teams: setup.raceTeams, ridersTotal: setup.raceRidersTotal, difficulty: setup.difficulty, playerFtp, playerTeam: opts.playerTeam ?? '' })
+      // groupe : nombre d'adversaires + éventuels coéquipiers
+      : buildRoster({ seed, opponents: n, difficulty: setup.difficulty, playerFtp, playerTeam: opts.playerTeam ?? '', teammates: opts.teammates ?? 0 }));
     roster.forEach((rec, i) => {
       const kind = rec.kind;
       const { look, team } = aiLook(rec.lookSeed, style, teamById(rec.teamId));
@@ -299,6 +303,7 @@ export class Peloton {
   /** Avance la simulation de dt secondes. */
   step(dt: number, player: PlayerState, env: PelotonEnv): void {
     this.elapsed += dt;
+    if (this.tt) { this.stepTT(dt, env); return; }
     const race = this.setup.mode === 'race';
     const pack = this.packOrder();
     const leader = pack[0] ?? null;
@@ -486,6 +491,45 @@ export class Peloton {
         this.announce('ev.dropped', r.name);
       }
     }
+  }
+
+  /**
+   * Contre-la-montre : chacun roule seul, à son allure de seuil, SANS aucune aspiration.
+   * Les coureurs s'étirent naturellement selon leur moteur ; le classement se fait au temps
+   * (les arrivées, gérées par le classement général, comparent les chronos).
+   */
+  private stepTT(dt: number, env: PelotonEnv): void {
+    this.riders.forEach((r, k) => { r.targetLateral = (k % 3) * 0.9 - 0.3; });
+    for (const r of this.riders) {
+      r.stateT += dt;
+      r.lateral += (r.targetLateral - r.lateral) * Math.min(1, dt * 1.5);
+      const { c, road } = this.conditions(r.dist, Math.max(r.dyn.v, 5), r.look.frame, 1, env);
+      c.draft = 1; // pas d'abri en CLM
+      r.draft = 1;
+      let target: number;
+      if (r.state === 'finished') {
+        target = r.ftp * 0.35;
+      } else {
+        // allure de seuil, modulée par la pente (on pousse un peu en côte, on souffle en descente)
+        let k = 1;
+        if (road.grade > 0.02) k = 1.06;
+        else if (road.grade < -0.04) k = 0.5;
+        else if (road.grade < 0) k = 1 + road.grade * 8;
+        target = r.ftp * 0.96 * k;
+        if (r.kind === 'climber' && road.grade > 0.03) target *= 1.05;
+        if (r.energy < 0.12) target *= 0.7; // à court de jus : on lève le pied
+        target = Math.min(target, r.maxPower);
+      }
+      const p = r.spend(target, dt);
+      const v = r.dyn.step(dt, p, c, road.vmax);
+      r.dist += v * dt;
+      if (env.finish !== null && r.finishTime === null && r.dist >= env.finish) {
+        r.finishTime = this.elapsed;
+        r.state = 'finished';
+      }
+    }
+    this.order.sort((a, b) => this.riders[b].dist - this.riders[a].dist);
+    this.playerDraft = 1;
   }
 
   /** Classement en direct (les arrivés d'abord, par temps ; puis par distance). */
