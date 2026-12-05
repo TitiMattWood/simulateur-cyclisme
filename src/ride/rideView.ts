@@ -16,6 +16,8 @@ import { aiLook } from './ai/looks';
 import { teamById } from '../data/teams';
 import { Peloton, type RankEntry, type PelotonEnv } from './ai/peloton';
 import { defaultSetup, WIND_SPEED, type RideSetup } from './setup';
+import type { RiderRecord } from './ai/roster';
+import { assembleStageScore, type ScoringPoint, type StageScore } from './tour';
 import { sunPosition, skyLook, type SkyWeather } from '../world/daylight';
 import { fetchWeather, windVector } from '../geo/weather';
 import { RaceHud } from '../ui/raceHud';
@@ -51,10 +53,17 @@ export type RideSource =
 
 export interface RideCallbacks {
   onPauseMenu(): void;
-  /** ranking : classement final (course ou groupe), vide en sortie libre */
-  onFinish(summary: RideSummary, samples: Sample[], ranking: RankEntry[]): void;
+  /** ranking : classement final (course ou groupe), vide en sortie libre ;
+   *  stageScores : scores détaillés de l'étape (tour à étapes seulement) */
+  onFinish(summary: RideSummary, samples: Sample[], ranking: RankEntry[], stageScores?: StageScore[]): void;
   /** portrait (« photo de profil ») d'un coureur, rendu depuis son modèle 3D */
   portrait?(look: RiderLook): string;
+}
+
+/** Contexte « tour à étapes » : roster fixe (fatigue reportée) et points à enjeu de l'étape. */
+export interface RaceContext {
+  roster: RiderRecord[];
+  scoring: ScoringPoint[];
 }
 
 /** Tracé provisoire du trajet libre : le point de départ, le temps de charger les routes. */
@@ -137,6 +146,8 @@ export class RideView implements View {
   private finishTime: number | null = null;
   /** distance d'arrivée d'une course en trajet libre */
   private raceFinish: number | null = null;
+  /** tour à étapes : passages aux points à enjeu (sprints intermédiaires, sommets), dans l'ordre */
+  private crossed: { kind: 'sprint' | 'kom'; dist: number; order: string[]; done: Set<string> }[] = [];
   /** sprints pancartes (sortie en groupe) */
   private sprints: SignSprints | null = null;
   private signModels = new Map<number, THREE.Group>();
@@ -161,6 +172,7 @@ export class RideView implements View {
     private readonly overlay: HTMLElement,
     private readonly cb: RideCallbacks,
     private readonly setup: RideSetup = defaultSetup(),
+    private readonly raceCtx?: RaceContext,
   ) {
     const s = this.scene;
     // Ciel physique (diffusion de Rayleigh/Mie) : bleu profond en haut, horizon laiteux, soleil.
@@ -350,7 +362,9 @@ export class RideView implements View {
     if (su.mode === 'free') return;
     if (su.mode === 'race') this.raceFinish = this.track.open ? this.dist + su.raceKm * 1000 : this.track.length;
     const p = this.profile;
-    this.peloton = new Peloton(su, p.ftp, p.appearance.style, this.dist, Math.floor(Math.random() * 1e6), { playerTeam: p.teamId });
+    this.peloton = new Peloton(su, p.ftp, p.appearance.style, this.dist, Math.floor(Math.random() * 1e6), { playerTeam: p.teamId, roster: this.raceCtx?.roster });
+    // tour à étapes : points à enjeu (distance le long du tracé, départ à 0)
+    this.crossed = (this.raceCtx?.scoring ?? []).map((sp) => ({ kind: sp.kind, dist: sp.dist, order: [], done: new Set<string>() }));
     for (const r of this.peloton.riders) {
       const m = new RiderModel(r.look);
       m.setBlobShadow(!this.q.rideShadows);
@@ -478,6 +492,36 @@ export class RideView implements View {
     };
   }
 
+  /** Tour à étapes : enregistre l'ordre de passage aux sprints intermédiaires et aux sommets. */
+  private trackCrossings(): void {
+    if (!this.crossed.length || !this.peloton) return;
+    for (const c of this.crossed) {
+      const newly: { id: string; d: number }[] = [];
+      if (this.dist >= c.dist && !c.done.has('player')) newly.push({ id: 'player', d: this.dist });
+      for (const r of this.peloton.riders) {
+        const id = r.record?.id;
+        if (id && r.dist >= c.dist && !c.done.has(id)) newly.push({ id, d: r.dist });
+      }
+      if (!newly.length) continue;
+      newly.sort((a, b) => b.d - a.d); // le plus avancé passe en premier
+      for (const n of newly) { c.done.add(n.id); c.order.push(n.id); }
+    }
+  }
+
+  /** Tour à étapes : scores de l'étape (chrono, points sprint et montagne) pour chaque coureur. */
+  private stageScores(): StageScore[] | undefined {
+    if (!this.raceCtx || !this.peloton) return undefined;
+    const fin = this.raceFinish ?? this.track.length;
+    const vEst = 11; // m/s : estime le chrono d'un coureur pas encore arrivé quand l'étape se clôt
+    const est = (dist: number): number | null =>
+      this.finishTime === null ? null : this.finishTime + Math.max(0, fin - dist) / vEst;
+    const order: { id: string; time: number | null }[] = [{ id: 'player', time: this.finishTime }];
+    for (const r of this.peloton.riders) {
+      if (r.record?.id) order.push({ id: r.record.id, time: r.finishTime ?? est(r.dist) });
+    }
+    return assembleStageScore(order, this.crossed.map((c) => ({ kind: c.kind, order: c.order })));
+  }
+
   /** Classement en direct (vide en sortie libre). */
   private ranking(): RankEntry[] {
     if (!this.peloton) return [];
@@ -526,7 +570,7 @@ export class RideView implements View {
     const summary = this.recorder.summarize(this.track.name, this.profile.ftp);
     summary.xp += this.bonusXp;
     summary.sprintWins = this.sprintWins;
-    this.cb.onFinish(summary, this.recorder.samples, this.ranking());
+    this.cb.onFinish(summary, this.recorder.samples, this.ranking(), this.stageScores());
   }
 
   /** Trajet libre : direction au prochain carrefour (−1 gauche, +1 droite). */
@@ -674,6 +718,7 @@ export class RideView implements View {
         this.playerDraft = this.peloton.playerDraft;
         for (const e of this.peloton.takeEvents()) this.raceHud?.announce(e);
         this.updateSprints(dt);
+        this.trackCrossings();
       } else {
         this.playerDraft = 1;
       }

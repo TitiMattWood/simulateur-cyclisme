@@ -32,6 +32,8 @@ export interface RiderRecord {
   fatigue: number;
   /** coéquipier du joueur */
   isTeammate: boolean;
+  /** éligible au maillot blanc (meilleur jeune) */
+  young: boolean;
   /** graine de l'apparence (teint, cheveux, taille) */
   lookSeed: number;
 }
@@ -125,7 +127,7 @@ function buildTeamRoster(o: RosterOptions): RiderRecord[] {
       const tr = team.riders[idx];
       out.push({
         id: `${teamId}-${idx}`, firstName: tr.first, lastName: tr.last, teamId, kind: tr.kind,
-        baseFtp: ftps[out.length], fatigue: 0, isTeammate: playerHasTeam && k === 0, lookSeed: Math.floor(rnd() * 1e6),
+        baseFtp: ftps[out.length], fatigue: 0, isTeammate: playerHasTeam && k === 0, young: rnd() < 0.35, lookSeed: Math.floor(rnd() * 1e6),
       });
     }
   });
@@ -153,7 +155,7 @@ export function buildRoster(o: RosterOptions): RiderRecord[] {
     const tr = teamById(teamId)!.riders[idx];
     return {
       id: `${teamId}-${idx}`, firstName: tr.first, lastName: tr.last, teamId, kind: tr.kind,
-      baseFtp: ftps[out.length], fatigue: 0, isTeammate, lookSeed: Math.floor(rnd() * 1e6),
+      baseFtp: ftps[out.length], fatigue: 0, isTeammate, young: rnd() < 0.35, lookSeed: Math.floor(rnd() * 1e6),
     };
   };
   // coéquipiers : dans l'effectif de l'équipe du joueur

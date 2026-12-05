@@ -41,10 +41,15 @@ export interface RideSetup {
   raceRidersTotal: number;
   /** Course unique : étape classique (en ligne) ou contre-la-montre */
   raceType: RaceType;
+  /** Course : épreuve d'un jour (« single ») ou tour à étapes (« tour ») */
+  raceFormat: RaceFormat;
 }
 
+/** Format d'une course : une épreuve d'un jour ou un tour à étapes. */
+export type RaceFormat = 'single' | 'tour';
+
 export function defaultSetup(): RideSetup {
-  return { mode: 'free', riders: 6, pace: 0.65, wait: true, relay: true, difficulty: 'equal', raceKm: 20, wind: 'none', windDir: 'cross', signSprints: true, baladeRegion: null, baladeKm: 25, baladeLoop: true, raceTeams: 4, raceRidersTotal: 16, raceType: 'road' };
+  return { mode: 'free', riders: 6, pace: 0.65, wait: true, relay: true, difficulty: 'equal', raceKm: 20, wind: 'none', windDir: 'cross', signSprints: true, baladeRegion: null, baladeKm: 25, baladeLoop: true, raceTeams: 4, raceRidersTotal: 16, raceType: 'road', raceFormat: 'single' };
 }
 
 /** Répartit `total` coureurs sur `parts` équipes (≤ `maxPer` chacune), le plus équitablement possible. */

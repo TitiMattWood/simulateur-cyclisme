@@ -15,13 +15,18 @@ import { watchForUpdates } from '../version';
 import { loadSave, writeSave, exportBackup, importBackup, type SaveData, type Profile } from '../storage/store';
 import { parseGpx } from '../geo/gpx';
 import { Route } from '../geo/route';
-import { RideView, type RideSource } from '../ride/rideView';
+import { RideView, type RideSource, type RaceContext } from '../ride/rideView';
 import type { RideSummary, Sample } from '../ride/recorder';
 import { encodeFit } from '../export/fit';
 import { encodeGpx } from '../export/gpx';
 import { downloadFile, safeFilename } from '../export/download';
 import { levelFromXp } from '../ride/metrics';
-import { DIFFICULTY_RANGE, type Difficulty } from '../ride/ai/roster';
+import { DIFFICULTY_RANGE, buildRoster, shortName, type Difficulty, type RiderRecord } from '../ride/ai/roster';
+import {
+  buildTour, buildScoringPoints, applyStageFatigue, jerseys, timeClassification,
+  type Contender, type StageScore, type StageRace, type Stage, type ScoringPoint,
+} from '../ride/tour';
+import { RoadNetwork } from '../world/roads';
 import { MAX_AI } from '../ride/ai/peloton';
 import { buildParams, steadySpeed, airDensity, crrFor, type RiderSetup } from '../physics/model';
 import { CAM_MODES } from '../render/cameras';
@@ -36,7 +41,7 @@ import { WHEELS, WHEEL_ORDER, wheelAllowed, defaultWheelFor, wheelEffect, type F
 import { CHAINRINGS, CASSETTES, TIRES, type TireId } from '../physics/gears';
 import { profileFrom, genericProfile } from '../physics/marginalGains';
 import { garageHtml, wheelsLegal, frameLegal, bestCombo, type GarageState } from './garagePanel';
-import { teamSizes, type RideMode, type RideSetup, type RaceType } from '../ride/setup';
+import { teamSizes, type RideMode, type RideSetup, type RaceType, type RaceFormat } from '../ride/setup';
 import type { RankEntry } from '../ride/ai/peloton';
 
 /** onglets ; « garage » est l'écran de choix du matériel avant une course (hors barre d'onglets) */
@@ -81,6 +86,16 @@ export class App {
   private searchResults: FreeStart[] = [];
   /** génération de parcours Balade en cours */
   private generating = false;
+  /** tour à étapes en cours (null = aucun) */
+  private tour: StageRace | null = null;
+  /** roster fixe du tour (fatigue reportée d'une étape à l'autre) */
+  private tourRoster: RiderRecord[] = [];
+  /** prétendants aux classements du tour (joueur + IA) */
+  private tourContenders: Contender[] = [];
+  /** graphe routier téléchargé une fois, réutilisé pour générer chaque étape */
+  private tourNet: RoadNetwork | null = null;
+  /** étape préparée (route générée + points à enjeu), prête à partir */
+  private tourStage: { stage: Stage; route: Route; scoring: ScoringPoint[] } | null = null;
   private ride: RideView | null = null;
   private message = '';
   /** sections du profil dépliées */
@@ -362,16 +377,39 @@ export class App {
       ${mapBlock('balade.where')}`;
     const sizes = teamSizes(su.raceRidersTotal, su.raceTeams);
     const effTotal = sizes.reduce((a, b) => a + b, 0);
-    const courseSettings = `
-      <div class="mode-settings">
-        <div class="seg">${(['road', 'tt'] as RaceType[]).map((rt) => `<button data-racetype="${rt}" class="${su.raceType === rt ? 'sel' : ''}">${t(`race.${rt}` as I18nKey)}<small>${t(`race.${rt}.sub` as I18nKey)}</small></button>`).join('')}</div>
+    const field = `
         <div class="seg">${(Object.keys(DIFFICULTY_RANGE) as Difficulty[]).map((d) => `<button data-level="${d}" class="${su.difficulty === d ? 'sel' : ''}">${t(`level.${d}` as I18nKey)}<small>${Math.round(DIFFICULTY_RANGE[d][0] * 100)}–${Math.round(DIFFICULTY_RANGE[d][1] * 100)} % FTP</small></button>`).join('')}</div>
         <label>${t('setup.teams', { n: su.raceTeams })}<input type="range" id="su-teams" min="2" max="8" value="${su.raceTeams}"></label>
         <label>${t('setup.total', { n: su.raceRidersTotal })}<input type="range" id="su-total" min="4" max="30" value="${su.raceRidersTotal}"></label>
-        <p class="hint" id="comp-hint">${t('setup.composition', { teams: su.raceTeams, total: effTotal })}</p>
+        <p class="hint" id="comp-hint">${t('setup.composition', { teams: su.raceTeams, total: effTotal })}</p>`;
+    const formatSeg = `
+        <div class="seg two">${(['single', 'tour'] as RaceFormat[]).map((f) => `<button data-fmt="${f}" class="${su.raceFormat === f ? 'sel' : ''}">${t(`race.${f}` as I18nKey)}<small>${t(`race.${f}.sub` as I18nKey)}</small></button>`).join('')}</div>`;
+    const regionTiles = `
+      <div class="tiles region-tiles">${REGIONS.map((r) => `
+        <button class="tile ${su.baladeRegion === r.id ? 'sel' : ''}" data-region="${r.id}">
+          <span class="ico">🗺️</span><b>${escapeHtml(t(r.nameKey))}</b><small>${escapeHtml(t(r.subKey))}</small>
+        </button>`).join('')}</div>`;
+    const single = `
+        <div class="seg">${(['road', 'tt'] as RaceType[]).map((rt) => `<button data-racetype="${rt}" class="${su.raceType === rt ? 'sel' : ''}">${t(`race.${rt}` as I18nKey)}<small>${t(`race.${rt}.sub` as I18nKey)}</small></button>`).join('')}</div>
+        ${field}
         <p class="hint">${t('course.weather')}</p>
       </div>
       ${mapBlock('course.where')}`;
+    const tour = `
+        ${field}
+        <p class="hint">${t('course.weather')}</p>
+      </div>
+      <h3>${t('tour.where')}</h3>
+      ${regionTiles}
+      <div class="pf-body">
+        <label>${t('tour.maxKm')}<select id="tour-km">${opt([15, 25, 40, 60] as const, su.raceKm as 25, (v) => `${v} km`)}</select></label>
+        <p class="hint">${t('tour.plan')}</p>
+        <button class="primary wide" id="tour-start" ${su.baladeRegion && !this.generating ? '' : 'disabled'}>${this.generating ? t('tour.preparing') : t('tour.start')}</button>
+      </div>`;
+    const courseSettings = `
+      <div class="mode-settings">
+        ${formatSeg}
+        ${su.raceFormat === 'tour' ? tour : single}`;
     return `
       <h2 class="panel-title">${t('ride.what')}</h2>
       <div class="tiles">
@@ -484,6 +522,12 @@ export class App {
     this.ui.querySelectorAll<HTMLElement>('[data-racetype]').forEach((el) =>
       el.addEventListener('click', () => saveSetup({ raceType: el.dataset.racetype as RaceType })),
     );
+    // format de course : épreuve d'un jour ou tour à étapes
+    this.ui.querySelectorAll<HTMLElement>('[data-fmt]').forEach((el) =>
+      el.addEventListener('click', () => saveSetup({ raceFormat: el.dataset.fmt as RaceFormat })),
+    );
+    $<HTMLSelectElement>(this.ui, '#tour-km')?.addEventListener('change', (e) => saveSetup({ raceKm: Number((e.target as HTMLSelectElement).value) }, false));
+    $(this.ui, '#tour-start')?.addEventListener('click', () => this.startTour());
     // composition de la course : nb d'équipes et total de coureurs (mise à jour en direct)
     const updateComposition = () => {
       const sizes = teamSizes(this.setup.raceRidersTotal, this.setup.raceTeams);
@@ -566,6 +610,173 @@ export class App {
       this.generating = false;
       this.renderHome();
     }
+  }
+
+  // ----- Tour à étapes (course par étapes)
+
+  /** Démarre un tour : plan des 5 étapes, roster fixe (fatigue reportée), réseau routier téléchargé une fois. */
+  private async startTour(): Promise<void> {
+    const region = this.baladeRegion;
+    if (!region || this.generating) return;
+    if (!this.profile.configured) {
+      this.tab = 'profile'; this.pfOpen.add('rider'); this.message = t('pf.ftpRequired'); this.renderHome(); return;
+    }
+    this.generating = true; this.message = ''; this.renderHome();
+    const seed = Math.floor(Math.random() * 1e6);
+    try {
+      const { net } = await fetchRoadGraph(region.center, this.setup.raceKm);
+      this.tourNet = net;
+    } catch {
+      this.message = t('balade.failed'); this.generating = false; this.renderHome(); return;
+    }
+    this.tour = buildTour(region.id, this.setup.raceKm, seed);
+    this.tourRoster = buildRoster({ seed, teams: this.setup.raceTeams, ridersTotal: this.setup.raceRidersTotal, difficulty: this.setup.difficulty, playerFtp: this.profile.ftp, playerTeam: this.profile.teamId });
+    const myTeam = teamById(this.profile.teamId);
+    this.tourContenders = [
+      { id: 'player', name: this.profile.name || t('rep.you'), team: myTeam?.name ?? '', teamColor: this.profile.jerseyColor, isPlayer: true, young: true },
+      ...this.tourRoster.map((r) => {
+        const tm = teamById(r.teamId);
+        return { id: r.id, name: shortName(r), team: tm?.name ?? '', teamColor: tm?.jersey[0] ?? '#888', isPlayer: false, young: r.young };
+      }),
+    ];
+    this.generating = false;
+    this.prepareStage();
+  }
+
+  /** Prépare l'étape courante : génère la route, calcule les points à enjeu, montre l'intro. */
+  private prepareStage(): void {
+    const tour = this.tour, net = this.tourNet;
+    if (!tour || !net) return;
+    const region = regionById(tour.region)!;
+    const stage = tour.stages[tour.current];
+    const res = buildLoop(net, region.center, stage.km, { loop: stage.kind !== 'itt', seed: tour.seed + stage.n * 131 });
+    if (!res) { this.message = t('balade.failed'); this.renderHome(); return; }
+    const route = Route.fromPoints(`${t(tour.nameKey)} — ${t('stage.n', { n: stage.n })}`, res.points);
+    const profile = profileFrom(route.length, (d) => { const sm = route.sampleAt(d); return { ele: sm.ele, surface: sm.surface }; });
+    // pas de sprints intermédiaires ni de sommets classés en contre-la-montre
+    const scoring = stage.kind === 'road' ? buildScoringPoints(profile, route.length) : [];
+    this.tourStage = { stage, route, scoring };
+    this.showStageIntro();
+  }
+
+  /** Écran d'intro d'une étape : numéro, type, distance ; puis départ (garage) ou abandon du tour. */
+  private showStageIntro(): void {
+    const tour = this.tour, ts = this.tourStage;
+    if (!tour || !ts) return;
+    document.querySelector('.modal')?.remove();
+    const modal = document.createElement('div');
+    modal.className = 'modal';
+    modal.innerHTML = `
+      <div class="card">
+        <h2>${escapeHtml(t(tour.nameKey))}</h2>
+        <h3>${t('stage.n', { n: ts.stage.n })} / ${tour.stages.length} · ${t(`stage.${ts.stage.kind}` as I18nKey)}</h3>
+        <p>${fmtKm(ts.route.length)} km · ${fmtNum(ts.route.totalAscent)} m D+</p>
+        <div class="row">
+          <button class="primary" data-act="go">${t('tour.startStage')}</button>
+          <button data-act="quit">${t('tour.quit')}</button>
+        </div>
+      </div>`;
+    this.ui.appendChild(modal);
+    modal.addEventListener('click', (e) => {
+      const act = (e.target as HTMLElement).closest('button')?.dataset.act;
+      if (act === 'go') {
+        modal.remove();
+        // prologue et CLM par équipe = contre-la-montre ; étapes en ligne = course classique
+        this.setup.raceType = ts.stage.kind === 'road' ? 'road' : 'tt';
+        this.openGarage({ kind: 'gpx', route: ts.route, world: 'ign' });
+      } else if (act === 'quit') {
+        modal.remove();
+        this.endTour();
+      }
+    });
+  }
+
+  /** Arrivée d'une sortie : si un tour est en cours, bilan d'étape ; sinon bilan normal. */
+  private onRideFinish(s: RideSummary, samples: Sample[], ranking: RankEntry[], stageScores?: StageScore[]): void {
+    if (this.tour && this.tourStage && stageScores) {
+      const tour = this.tour, stage = this.tourStage.stage;
+      tour.results.push(stageScores);
+      applyStageFatigue(this.tourRoster, stage.kind, stage.km); // la fatigue se reporte sur l'étape suivante
+      tour.current++;
+      if (samples.length > 10) { this.save.history.unshift(s); this.save.xp += s.xp; writeSave(this.save); }
+      this.showStageReport(stageScores, stage);
+      return;
+    }
+    this.showReport(s, samples, ranking);
+  }
+
+  /** Repère coloré des maillots portés par un coureur (jaune, vert, à pois, blanc). */
+  private jerseyBadge(id: string, j: ReturnType<typeof jerseys>): string {
+    return `${j.yellow === id ? '🟡' : ''}${j.green === id ? '🟢' : ''}${j.polka === id ? '🔴' : ''}${j.white === id ? '⚪' : ''}`;
+  }
+
+  /** Bilan d'une étape : podium de l'étape + classement général + maillots ; puis étape suivante. */
+  private showStageReport(scores: StageScore[], stage: Stage): void {
+    const tour = this.tour!;
+    const nameOf = (id: string) => this.tourContenders.find((c) => c.id === id)?.name ?? id;
+    const done = tour.current >= tour.stages.length;
+    const podium = scores.filter((x) => x.time !== null).sort((a, b) => a.time! - b.time!).slice(0, 5);
+    const gc = timeClassification(this.tourContenders, tour.results).slice(0, 10);
+    const j = jerseys(this.tourContenders, tour.results);
+    document.querySelector('.modal')?.remove();
+    const modal = document.createElement('div');
+    modal.className = 'modal';
+    modal.innerHTML = `
+      <div class="card report">
+        <h2>${escapeHtml(t(tour.nameKey))}</h2>
+        <h3>${t('stage.result', { n: stage.n })}</h3>
+        <ol class="podium">${podium.map((r, i) => `<li class="${r.id === 'player' ? 'me' : ''}"><b>${i + 1}. ${escapeHtml(nameOf(r.id))}</b><span>${fmtTime(r.time!)}</span></li>`).join('')}</ol>
+        <h4>${t('tour.gc')}</h4>
+        <ol class="podium">${gc.map((l) => `<li class="${l.isPlayer ? 'me' : ''}"><b>${l.rank}. ${this.jerseyBadge(l.id, j)} ${escapeHtml(l.name)}</b><span>${l.rank === 1 ? fmtTime(l.value) : `+${fmtTime(l.gap)}`}</span></li>`).join('')}</ol>
+        <button class="big" data-act="next">${done ? t('tour.final') : t('tour.next')}</button>
+      </div>`;
+    this.ui.appendChild(modal);
+    modal.addEventListener('click', (e) => {
+      if (!(e.target as HTMLElement).closest('[data-act="next"]')) return;
+      modal.remove();
+      this.exitRide();
+      if (done) this.showTourFinal(); else this.prepareStage();
+    });
+  }
+
+  /** Palmarès final du tour : les 4 maillots + le classement général ; puis retour à l'accueil. */
+  private showTourFinal(): void {
+    const tour = this.tour!;
+    const nameOf = (id: string | null) => id ? (this.tourContenders.find((c) => c.id === id)?.name ?? id) : '—';
+    const gc = timeClassification(this.tourContenders, tour.results).slice(0, 10);
+    const j = jerseys(this.tourContenders, tour.results);
+    document.querySelector('.modal')?.remove();
+    const modal = document.createElement('div');
+    modal.className = 'modal';
+    modal.innerHTML = `
+      <div class="card report">
+        <h2>${escapeHtml(t(tour.nameKey))} — ${t('tour.palmares')}</h2>
+        <dl>
+          <div><dt>🟡 ${t('jersey.yellow')}</dt><dd>${escapeHtml(nameOf(j.yellow))}</dd></div>
+          <div><dt>🟢 ${t('jersey.green')}</dt><dd>${escapeHtml(nameOf(j.green))}</dd></div>
+          <div><dt>🔴 ${t('jersey.polka')}</dt><dd>${escapeHtml(nameOf(j.polka))}</dd></div>
+          <div><dt>⚪ ${t('jersey.white')}</dt><dd>${escapeHtml(nameOf(j.white))}</dd></div>
+        </dl>
+        <h4>${t('tour.gc')}</h4>
+        <ol class="podium">${gc.map((l) => `<li class="${l.isPlayer ? 'me' : ''}"><b>${l.rank}. ${this.jerseyBadge(l.id, j)} ${escapeHtml(l.name)}</b><span>${l.rank === 1 ? fmtTime(l.value) : `+${fmtTime(l.gap)}`}</span></li>`).join('')}</ol>
+        <button class="big" data-act="done">${t('rep.home')}</button>
+      </div>`;
+    this.ui.appendChild(modal);
+    modal.addEventListener('click', (e) => {
+      if (!(e.target as HTMLElement).closest('[data-act="done"]')) return;
+      modal.remove();
+      this.endTour();
+    });
+  }
+
+  /** Termine et nettoie le tour en cours. */
+  private endTour(): void {
+    this.tour = null;
+    this.tourRoster = [];
+    this.tourContenders = [];
+    this.tourNet = null;
+    this.tourStage = null;
+    this.renderHome();
   }
 
   private selectGpx(text: string, fallbackName: string, entry?: RouteEntry): void {
@@ -1083,11 +1294,15 @@ export class App {
       setTimeout(() => flash.remove(), 800);
     }
     const overlay = $(this.ui, '#ride-overlay');
+    // tour à étapes : on injecte le roster fixe (fatigue reportée) et les points à enjeu de l'étape
+    const raceCtx: RaceContext | undefined = this.tour && this.tourStage
+      ? { roster: this.tourRoster, scoring: this.tourStage.scoring }
+      : undefined;
     const ride = new RideView(source, this.profile, this.devices, QUALITY[this.profile.quality], overlay, {
       onPauseMenu: () => this.showPause(),
-      onFinish: (summary, samples, ranking) => this.showReport(summary, samples, ranking),
+      onFinish: (summary, samples, ranking, stageScores) => this.onRideFinish(summary, samples, ranking, stageScores),
       portrait: (look) => riderPortrait(this.engine.renderer, look),
-    }, this.setup);
+    }, this.setup, raceCtx);
     ride.scene.environment = this.engine.environment();
     ride.scene.environmentIntensity = 0.45;
     this.ride = ride;
