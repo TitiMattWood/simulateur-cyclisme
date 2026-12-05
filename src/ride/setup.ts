@@ -45,6 +45,10 @@ export interface RideSetup {
   raceFormat: RaceFormat;
   /** Tour à étapes : sur une carte (« region ») ou Tour de France (« france », 18 étapes) */
   tourMode: TourMode;
+  /** Ambiance sonore (foule, cloche, applaudissements) */
+  sound: boolean;
+  /** Speaker (commentaire à voix haute via la synthèse vocale du navigateur) */
+  announcer: boolean;
 }
 
 /** Format d'une course : une épreuve d'un jour ou un tour à étapes. */
@@ -53,7 +57,7 @@ export type RaceFormat = 'single' | 'tour';
 export type TourMode = 'region' | 'france';
 
 export function defaultSetup(): RideSetup {
-  return { mode: 'free', riders: 6, pace: 0.65, wait: true, relay: true, difficulty: 'equal', raceKm: 20, wind: 'none', windDir: 'cross', signSprints: true, baladeRegion: null, baladeKm: 25, baladeLoop: true, raceTeams: 4, raceRidersTotal: 16, raceType: 'road', raceFormat: 'single', tourMode: 'region' };
+  return { mode: 'free', riders: 6, pace: 0.65, wait: true, relay: true, difficulty: 'equal', raceKm: 20, wind: 'none', windDir: 'cross', signSprints: true, baladeRegion: null, baladeKm: 25, baladeLoop: true, raceTeams: 4, raceRidersTotal: 16, raceType: 'road', raceFormat: 'single', tourMode: 'region', sound: true, announcer: true };
 }
 
 /** Répartit `total` coureurs sur `parts` équipes (≤ `maxPer` chacune), le plus équitablement possible. */

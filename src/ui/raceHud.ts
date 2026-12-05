@@ -73,7 +73,12 @@ export class RaceHud {
 
   /** Affiche une annonce quelques secondes. */
   announce(e: PelotonEvent): void {
-    this.toast.textContent = t(e.key as I18nKey, { name: e.name ?? '' });
+    this.note(t(e.key as I18nKey, { name: e.name ?? '' }));
+  }
+
+  /** Affiche un message libre quelques secondes (ex. bascule son/speaker). */
+  note(text: string): void {
+    this.toast.textContent = text;
     this.toast.classList.add('show');
     clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => this.toast.classList.remove('show'), 3500);

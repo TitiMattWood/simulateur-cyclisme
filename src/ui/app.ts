@@ -1340,6 +1340,7 @@ export class App {
       onPauseMenu: () => this.showPause(),
       onFinish: (summary, samples, ranking, stageScores) => this.onRideFinish(summary, samples, ranking, stageScores),
       portrait: (look) => riderPortrait(this.engine.renderer, look),
+      onAmbiance: (sound, announcer) => { Object.assign(this.setup, { sound, announcer }); writeSave(this.save); },
     }, this.setup, raceCtx);
     ride.scene.environment = this.engine.environment();
     ride.scene.environmentIntensity = 0.45;
