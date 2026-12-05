@@ -155,6 +155,10 @@ export class RideView implements View {
   /** tremplin de départ du CLM (null hors CLM) et distance de son sommet */
   private startRamp: THREE.Group | null = null;
   private rampBase = 0;
+  /** assistant qui tient le vélo sur la rampe, son bras (pivot) et l'avancement du lâcher (0→1) */
+  private holder: THREE.Group | null = null;
+  private holderArm: THREE.Object3D | null = null;
+  private holderT = 0;
   /** distance d'arrivée d'une course en trajet libre */
   private raceFinish: number | null = null;
   /** tour à étapes : passages aux points à enjeu (sprints intermédiaires, sommets), dans l'ordre */
@@ -710,8 +714,49 @@ export class RideView implements View {
     const banner = box(0.08, 0.6, 2.9, ACCENT, 0.6); banner.position.set(-0.2, RAMP_H + 2.45, 0); g.add(banner);
     // ligne de départ au sol, au pied de la rampe
     const line = box(0.4, 0.02, 2.2, 0xf2f2f2); line.position.set(RAMP_L, 0.02, 0); g.add(line);
+    // assistant qui tient le vélo, debout sur la plateforme à côté du coureur
+    g.add(this.buildHolder(box));
     this.scene.add(g);
     this.startRamp = g;
+  }
+
+  /** Figurine (bas-poly) de l'assistant de départ, un bras tendu vers la selle (pivot = épaule). */
+  private buildHolder(box: (w: number, h: number, d: number, c: number, r?: number) => THREE.Mesh): THREE.Group {
+    const SKIN = 0xd9a878, OUTFIT = 0x15314a, CAP = 0xe4572e;
+    const h = new THREE.Group();
+    h.position.set(-0.35, RAMP_H, 0.92); // sur la plateforme, côté gauche du coureur
+    // jambes, buste, tête, casquette
+    for (const dz of [-0.11, 0.11]) { const leg = box(0.14, 0.78, 0.15, OUTFIT); leg.position.set(0, 0.39, dz); h.add(leg); }
+    const torso = box(0.42, 0.6, 0.24, OUTFIT); torso.position.set(0, 1.06, 0); h.add(torso);
+    const head = box(0.22, 0.24, 0.22, SKIN); head.position.set(0, 1.5, 0); h.add(head);
+    const cap = box(0.26, 0.08, 0.26, CAP); cap.position.set(0.03, 1.63, 0); h.add(cap);
+    // bras gauche le long du corps
+    const la = box(0.11, 0.5, 0.11, OUTFIT); la.position.set(0, 1.05, 0.26); h.add(la);
+    // bras droit : pivot à l'épaule, tendu vers le coureur (−z) à hauteur de selle
+    const arm = new THREE.Group();
+    arm.position.set(0, 1.3, -0.14);
+    const fore = box(0.11, 0.11, 0.6, SKIN); fore.position.set(0, -0.02, -0.3); arm.add(fore);
+    const hand = box(0.13, 0.13, 0.13, SKIN); hand.position.set(0, -0.02, -0.58); arm.add(hand);
+    h.add(arm);
+    this.holder = h;
+    this.holderArm = arm;
+    return h;
+  }
+
+  /** Anime l'assistant : il tient le vélo pendant le décompte, puis lâche et s'écarte au top. */
+  private updateHolder(dt: number): void {
+    if (!this.holder || !this.holderArm) return;
+    if (this.startHold > 0) {
+      this.holderT = 0;
+      this.holderArm.rotation.x = 0; // bras tendu vers la selle
+      return;
+    }
+    // après le top : le bras se retire vers le bas et l'assistant fait un pas en arrière
+    this.holderT = Math.min(1, this.holderT + dt / 0.6);
+    this.holderArm.rotation.x = 1.2 * this.holderT;
+    this.holder.position.z = 0.92 + 0.5 * this.holderT;
+    // le coureur est parti : on efface l'assistant
+    if (this.dist - this.rampBase > RAMP_L + 4) this.holder.visible = false;
   }
 
   /** Retire le tremplin de la scène et libère ses ressources. */
@@ -725,6 +770,8 @@ export class RideView implements View {
       }
     });
     this.startRamp = null;
+    this.holder = null;
+    this.holderArm = null;
   }
 
   /**
@@ -776,6 +823,7 @@ export class RideView implements View {
       this.startHold = Math.max(0, this.startHold - dt);
       this.raceHud?.setCountdown(this.startHold > 0 ? this.startHold : null);
     }
+    if (this.startRamp) this.updateHolder(dt);
     // sur la rampe de départ (CLM) : le joueur et le peloton restent figés jusqu'au top
     const moving = this.state === 'riding' && this.startHold <= 0;
     const s = this.track.sampleAt(this.dist, this.sample);
