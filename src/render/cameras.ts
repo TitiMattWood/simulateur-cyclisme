@@ -29,6 +29,8 @@ export interface CamContext {
   groundAt: (x: number, z: number) => number | null;
   /** vrai si un obstacle (bâtiment) coupe la ligne de vue entre deux points */
   blocked: (a: THREE.Vector3, b: THREE.Vector3) => boolean;
+  /** CLM : décompte en cours → caméra de face sur le coureur (sur la rampe de départ) */
+  faceCam?: boolean;
 }
 
 const damp = (k: number, dt: number) => 1 - Math.exp(-k * dt);
@@ -63,10 +65,25 @@ export class CameraRig {
     const body = rider.body;
     const root = rider.root;
     const cam = this.camera;
-    rider.setHeadVisible(this.mode !== 'cockpit');
+    rider.setHeadVisible(ctx.faceCam || this.mode !== 'cockpit');
     let fov = 60;
     let desiredPos: THREE.Vector3, desiredTarget: THREE.Vector3;
     let kPos = 8, kTarget = 12;
+
+    if (ctx.faceCam) {
+      // décompte du CLM : plan de face, légèrement en contre-plongée, sur le coureur à l'arrêt
+      desiredPos = root.localToWorld(this.tmp.set(5.2, 1.35, 1.7));
+      desiredTarget = root.localToWorld(this.tmp2.set(0.2, 1.15, 0));
+      fov = 44;
+      const g = ctx.groundAt(desiredPos.x, desiredPos.z);
+      if (g !== null) desiredPos.y = Math.max(desiredPos.y, g + 0.6);
+      if (!this.ready) { this.pos.copy(desiredPos); this.target.copy(desiredTarget); this.ready = true; }
+      else { this.pos.lerp(desiredPos, damp(6, dt)); this.target.lerp(desiredTarget, damp(8, dt)); }
+      cam.position.copy(this.pos);
+      cam.lookAt(this.target);
+      if (Math.abs(cam.fov - fov) > 0.01) { cam.fov += (fov - cam.fov) * damp(6, dt); cam.updateProjectionMatrix(); }
+      return;
+    }
 
     switch (this.mode) {
       case 'action':

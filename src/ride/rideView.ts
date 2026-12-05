@@ -45,6 +45,10 @@ import type { Profile } from '../storage/store';
 import type { QualityPreset } from '../config';
 import { t, type I18nKey } from '../i18n';
 
+/** Tremplin de départ du CLM : hauteur de la plateforme (m) et longueur de la rampe de descente (m). */
+const RAMP_H = 1.3;
+const RAMP_L = 4.4;
+
 export type RideState = 'loading' | 'riding' | 'paused' | 'finished';
 
 export type RideSource =
@@ -148,6 +152,9 @@ export class RideView implements View {
   private finishTime: number | null = null;
   /** contre-la-montre : secondes de décompte restantes sur la rampe (0 = parti) */
   private startHold = 0;
+  /** tremplin de départ du CLM (null hors CLM) et distance de son sommet */
+  private startRamp: THREE.Group | null = null;
+  private rampBase = 0;
   /** distance d'arrivée d'une course en trajet libre */
   private raceFinish: number | null = null;
   /** tour à étapes : passages aux points à enjeu (sprints intermédiaires, sommets), dans l'ordre */
@@ -368,7 +375,7 @@ export class RideView implements View {
     const p = this.profile;
     this.peloton = new Peloton(su, p.ftp, p.appearance.style, this.dist, Math.floor(Math.random() * 1e6), { playerTeam: p.teamId, roster: this.raceCtx?.roster, ttt: this.raceCtx?.ttt });
     // contre-la-montre : décompte sur la rampe de départ avant le « top »
-    if (this.peloton.tt) this.startHold = 5;
+    if (this.peloton.tt) { this.startHold = 5; this.buildStartRamp(); }
     // tour à étapes : points à enjeu (distance le long du tracé, départ à 0)
     this.crossed = (this.raceCtx?.scoring ?? []).map((sp) => ({ kind: sp.kind, dist: sp.dist, order: [], done: new Set<string>() }));
     for (const r of this.peloton.riders) {
@@ -651,6 +658,73 @@ export class RideView implements View {
 
   private placeRider(d: number): void {
     this.placeModel(this.rider, d, this.playerLateral);
+    const lift = this.rampLift(d);
+    if (lift > 0) this.rider.root.position.y += lift;
+  }
+
+  /** Surélévation du coureur sur le tremplin de départ : plateforme puis descente de la rampe. */
+  private rampLift(d: number): number {
+    if (!this.startRamp) return 0;
+    const s = d - this.rampBase;
+    if (s <= 0) return RAMP_H;
+    if (s >= RAMP_L) return 0;
+    return RAMP_H * (1 - s / RAMP_L);
+  }
+
+  /** Construit le tremplin de départ du CLM (plateforme + rampe + portique) à la position du coureur. */
+  private buildStartRamp(): void {
+    this.rampBase = this.dist;
+    const s = this.track.sampleAt(this.rampBase);
+    const width = this.path ? this.path.edgeAt(this.rampBase).width : 6;
+    const off = Math.max(0, Math.min(1.3, width / 2 - 0.7));
+    const g = new THREE.Group();
+    g.position.set(s.x - s.dirZ * off, s.ele, s.z + s.dirX * off);
+    g.rotation.y = Math.atan2(-s.dirZ, s.dirX);
+    const box = (w: number, h: number, dp: number, color: number, rough = 0.85) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, dp), new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: 0.1 }));
+      m.castShadow = m.receiveShadow = true;
+      return m;
+    };
+    const DARK = 0x1b2026, DECK = 0x2f3843, ACCENT = 0xe4572e;
+    // plateforme (le coureur attend au bord avant, x≈0)
+    const deck = box(3.0, 0.22, 2.4, DECK); deck.position.set(-1.0, RAMP_H - 0.11, 0); g.add(deck);
+    // rampe de descente vers l'avant
+    const len = Math.hypot(RAMP_L, RAMP_H);
+    const ramp = box(len, 0.16, 2.2, DECK); ramp.position.set(RAMP_L / 2, RAMP_H / 2, 0); ramp.rotation.z = Math.atan2(-RAMP_H, RAMP_L); g.add(ramp);
+    // bord antidérapant de la rampe
+    const edge = box(len, 0.05, 2.2, ACCENT); edge.position.set(RAMP_L / 2, RAMP_H / 2 + 0.1, 0); edge.rotation.z = ramp.rotation.z; g.add(edge);
+    // pieds sous la plateforme
+    for (const px of [-2.3, 0.2]) for (const pz of [-1.0, 1.0]) {
+      const leg = box(0.14, RAMP_H, 0.14, DARK); leg.position.set(px, RAMP_H / 2, pz); g.add(leg);
+    }
+    // garde-corps latéraux + panneau arrière (la « maison » de départ)
+    for (const pz of [-1.15, 1.15]) {
+      const rail = box(3.0, 0.5, 0.08, DARK); rail.position.set(-1.0, RAMP_H + 0.5, pz); g.add(rail);
+    }
+    const wall = box(0.1, 1.0, 2.4, DARK); wall.position.set(-2.45, RAMP_H + 0.5, 0); g.add(wall);
+    // portique de départ + banderole
+    for (const pz of [-1.3, 1.3]) {
+      const post = box(0.16, 2.8, 0.16, DARK); post.position.set(-0.2, RAMP_H + 1.4, pz); g.add(post);
+    }
+    const bar = box(0.2, 0.2, 3.0, DARK); bar.position.set(-0.2, RAMP_H + 2.8, 0); g.add(bar);
+    const banner = box(0.08, 0.6, 2.9, ACCENT, 0.6); banner.position.set(-0.2, RAMP_H + 2.45, 0); g.add(banner);
+    // ligne de départ au sol, au pied de la rampe
+    const line = box(0.4, 0.02, 2.2, 0xf2f2f2); line.position.set(RAMP_L, 0.02, 0); g.add(line);
+    this.scene.add(g);
+    this.startRamp = g;
+  }
+
+  /** Retire le tremplin de la scène et libère ses ressources. */
+  private disposeRamp(): void {
+    if (!this.startRamp) return;
+    this.scene.remove(this.startRamp);
+    this.startRamp.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.geometry.dispose();
+        (o.material as THREE.Material).dispose();
+      }
+    });
+    this.startRamp = null;
   }
 
   /**
@@ -882,6 +956,7 @@ export class RideView implements View {
       dist: this.dist,
       groundAt: (x: number, z: number) => this.world?.groundAt(x, z) ?? null,
       blocked: (a: THREE.Vector3, b: THREE.Vector3) => this.world?.blocked(a, b) ?? false,
+      faceCam: this.startHold > 0,
     };
   }
 
@@ -895,6 +970,7 @@ export class RideView implements View {
     this.routeMesh?.dispose();
     this.landmarks.dispose();
     this.rider.dispose();
+    this.disposeRamp();
     this.raceHud?.dispose();
     for (const m of [...this.aiModels, ...this.aiLow, ...this.preview.map((p) => p.model)]) m.dispose();
   }
