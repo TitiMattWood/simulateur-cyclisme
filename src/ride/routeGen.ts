@@ -18,6 +18,7 @@ import { LocalProjection } from '../geo/projection';
 import { fetchWfs, type BBox } from '../geo/ign';
 import { RoadNetwork, ROAD_PROPS, type RoadEdge, type RoadNode } from '../world/roads';
 import type { GpxPoint } from '../geo/gpx';
+import type { Terrain } from '../data/cities';
 
 /** Doit correspondre à QUALITY.*.nearTile et au ROAD_MARGIN de WorldStreamer. */
 const NEAR_TILE = 800;
@@ -346,4 +347,37 @@ export function buildLoop(
 /** Clé du carrefour atteint au bout d'un pas. */
 function endKey(step: Step): string {
   return step.forward ? step.edge.b : step.edge.a;
+}
+
+/**
+ * Boucle procédurale (sans IGN) autour d'un centre, pour le repli « monde simulé » du Tour de
+ * France quand les routes réelles ne sont pas disponibles. Forme organique fermée et altitude
+ * synthétisée selon le relief : montagne = un vrai col (≈ 330 m) qui donnera des points KOM.
+ */
+export function syntheticLoop(
+  center: { lat: number; lon: number },
+  km: number,
+  terrain: Terrain,
+  seed: number,
+): GpxPoint[] {
+  const proj = new LocalProjection(center.lat, center.lon);
+  const rnd = rng(seed);
+  const R = (km * 1000) / (2 * Math.PI);
+  const n = Math.max(60, Math.round(km * 8));
+  const a1 = 0.1 + rnd() * 0.12, a2 = 0.05 + rnd() * 0.08;
+  const p1 = rnd() * Math.PI * 2, p2 = rnd() * Math.PI * 2;
+  const base = terrain === 'mountain' ? 820 : terrain === 'hilly' ? 240 : 90;
+  const pts: GpxPoint[] = [];
+  for (let i = 0; i <= n; i++) {
+    const a = (i % n) / n * Math.PI * 2; // i=n referme exactement la boucle
+    const rr = R * (1 + a1 * Math.sin(a * 2 + p1) + a2 * Math.sin(a * 3 + p2));
+    const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
+    let ele = base;
+    if (terrain === 'mountain') ele += 330 * (0.5 - 0.5 * Math.cos(a)) + 110 * Math.max(0, Math.sin(a * 2));
+    else if (terrain === 'hilly') ele += 45 * Math.sin(a * 2 + p1) + 18 * Math.sin(a * 5);
+    else ele += 9 * Math.sin(a * 3 + p2);
+    const { lat, lon } = proj.toLatLon(x, z);
+    pts.push({ lat, lon, ele: Math.round(ele) });
+  }
+  return pts;
 }

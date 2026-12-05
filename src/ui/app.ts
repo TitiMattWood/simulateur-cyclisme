@@ -13,7 +13,7 @@ import { FtmsTrainer } from '../devices/sensors';
 import { ZwiftClick } from '../devices/zwiftClick';
 import { watchForUpdates } from '../version';
 import { loadSave, writeSave, exportBackup, importBackup, type SaveData, type Profile } from '../storage/store';
-import { parseGpx } from '../geo/gpx';
+import { parseGpx, type GpxPoint } from '../geo/gpx';
 import { Route } from '../geo/route';
 import { RideView, type RideSource, type RaceContext } from '../ride/rideView';
 import type { RideSummary, Sample } from '../ride/recorder';
@@ -23,7 +23,7 @@ import { downloadFile, safeFilename } from '../export/download';
 import { levelFromXp } from '../ride/metrics';
 import { DIFFICULTY_RANGE, buildRoster, shortName, type Difficulty, type RiderRecord } from '../ride/ai/roster';
 import {
-  buildTour, buildScoringPoints, applyStageFatigue, jerseys, timeClassification,
+  buildTour, buildTourDeFrance, buildScoringPoints, applyStageFatigue, jerseys, timeClassification,
   type Contender, type StageScore, type StageRace, type Stage, type ScoringPoint,
 } from '../ride/tour';
 import { RoadNetwork } from '../world/roads';
@@ -33,7 +33,7 @@ import { CAM_MODES } from '../render/cameras';
 import { ROUTES, type RouteEntry, type WorldId } from '../data/routes';
 import { START_POINTS } from '../data/startPoints';
 import { REGIONS, regionById, regionForPoints, pointInRegion, type RegionId, type MapRegion } from '../data/regions';
-import { fetchRoadGraph, buildLoop } from '../ride/routeGen';
+import { fetchRoadGraph, buildLoop, syntheticLoop } from '../ride/routeGen';
 import { APP_NAME, QUALITY, type QualityLevel } from '../config';
 import { t, setLang, type I18nKey, type Lang } from '../i18n';
 import { escapeHtml, fmtKm, fmtNum, fmtTime } from './format';
@@ -41,7 +41,7 @@ import { WHEELS, WHEEL_ORDER, wheelAllowed, defaultWheelFor, wheelEffect, type F
 import { CHAINRINGS, CASSETTES, TIRES, type TireId } from '../physics/gears';
 import { profileFrom, genericProfile } from '../physics/marginalGains';
 import { garageHtml, wheelsLegal, frameLegal, bestCombo, type GarageState } from './garagePanel';
-import { teamSizes, type RideMode, type RideSetup, type RaceType, type RaceFormat } from '../ride/setup';
+import { teamSizes, type RideMode, type RideSetup, type RaceType, type RaceFormat, type TourMode } from '../ride/setup';
 import type { RankEntry } from '../ride/ai/peloton';
 
 /** onglets ; « garage » est l'écran de choix du matériel avant une course (hors barre d'onglets) */
@@ -95,7 +95,7 @@ export class App {
   /** graphe routier téléchargé une fois, réutilisé pour générer chaque étape */
   private tourNet: RoadNetwork | null = null;
   /** étape préparée (route générée + points à enjeu), prête à partir */
-  private tourStage: { stage: Stage; route: Route; scoring: ScoringPoint[] } | null = null;
+  private tourStage: { stage: Stage; route: Route; scoring: ScoringPoint[]; world: 'ign' | 'sim' } | null = null;
   private ride: RideView | null = null;
   private message = '';
   /** sections du profil dépliées */
@@ -395,16 +395,22 @@ export class App {
         <p class="hint">${t('course.weather')}</p>
       </div>
       ${mapBlock('course.where')}`;
+    const isFrance = su.tourMode === 'france';
+    const tourModeSeg = `
+        <div class="seg two">${(['region', 'france'] as const).map((m) => `<button data-tourmode="${m}" class="${su.tourMode === m ? 'sel' : ''}">${t(`tour.${m}` as I18nKey)}<small>${t(`tour.${m}.sub` as I18nKey)}</small></button>`).join('')}</div>`;
+    // le Tour de France n'a pas besoin d'une carte ; le Tour de la carte oui
+    const canStart = (isFrance || su.baladeRegion) && !this.generating;
     const tour = `
         ${field}
         <p class="hint">${t('course.weather')}</p>
       </div>
-      <h3>${t('tour.where')}</h3>
-      ${regionTiles}
+      <h3>${t('tour.mode')}</h3>
+      ${tourModeSeg}
+      ${isFrance ? '' : `<h3>${t('tour.where')}</h3>${regionTiles}`}
       <div class="pf-body">
         <label>${t('tour.maxKm')}<select id="tour-km">${opt([15, 25, 40, 60, 80, 100] as const, su.raceKm as 25, (v) => `${v} km`)}</select></label>
-        <p class="hint">${t('tour.plan')}</p>
-        <button class="primary wide" id="tour-start" ${su.baladeRegion && !this.generating ? '' : 'disabled'}>${this.generating ? t('tour.preparing') : t('tour.start')}</button>
+        <p class="hint">${t(isFrance ? 'tour.franceplan' : 'tour.plan')}</p>
+        <button class="primary wide" id="tour-start" ${canStart ? '' : 'disabled'}>${this.generating ? t('tour.preparing') : t('tour.start')}</button>
       </div>`;
     const courseSettings = `
       <div class="mode-settings">
@@ -526,6 +532,9 @@ export class App {
     this.ui.querySelectorAll<HTMLElement>('[data-fmt]').forEach((el) =>
       el.addEventListener('click', () => saveSetup({ raceFormat: el.dataset.fmt as RaceFormat })),
     );
+    this.ui.querySelectorAll<HTMLElement>('[data-tourmode]').forEach((el) =>
+      el.addEventListener('click', () => saveSetup({ tourMode: el.dataset.tourmode as TourMode })),
+    );
     $<HTMLSelectElement>(this.ui, '#tour-km')?.addEventListener('change', (e) => saveSetup({ raceKm: Number((e.target as HTMLSelectElement).value) }, false));
     $(this.ui, '#tour-start')?.addEventListener('click', () => this.startTour());
     // composition de la course : nb d'équipes et total de coureurs (mise à jour en direct)
@@ -614,22 +623,30 @@ export class App {
 
   // ----- Tour à étapes (course par étapes)
 
-  /** Démarre un tour : plan des 5 étapes, roster fixe (fatigue reportée), réseau routier téléchargé une fois. */
+  /** Démarre un tour : Tour de la carte (un graphe téléchargé une fois) ou Tour de France (par étape). */
   private async startTour(): Promise<void> {
+    if (this.generating) return;
+    const france = this.setup.tourMode === 'france';
     const region = this.baladeRegion;
-    if (!region || this.generating) return;
+    if (!france && !region) return;
     if (!this.profile.configured) {
       this.tab = 'profile'; this.pfOpen.add('rider'); this.message = t('pf.ftpRequired'); this.renderHome(); return;
     }
-    this.generating = true; this.message = ''; this.renderHome();
     const seed = Math.floor(Math.random() * 1e6);
-    try {
-      const { net } = await fetchRoadGraph(region.center, this.setup.raceKm);
-      this.tourNet = net;
-    } catch {
-      this.message = t('balade.failed'); this.generating = false; this.renderHome(); return;
+    this.tourNet = null;
+    if (france) {
+      this.tour = buildTourDeFrance(this.setup.raceKm, seed);
+    } else {
+      this.generating = true; this.message = ''; this.renderHome();
+      try {
+        const { net } = await fetchRoadGraph(region!.center, this.setup.raceKm);
+        this.tourNet = net;
+      } catch {
+        this.message = t('balade.failed'); this.generating = false; this.renderHome(); return;
+      }
+      this.generating = false;
+      this.tour = buildTour(region!.id, this.setup.raceKm, seed);
     }
-    this.tour = buildTour(region.id, this.setup.raceKm, seed);
     this.tourRoster = buildRoster({ seed, teams: this.setup.raceTeams, ridersTotal: this.setup.raceRidersTotal, difficulty: this.setup.difficulty, playerFtp: this.profile.ftp, playerTeam: this.profile.teamId });
     const myTeam = teamById(this.profile.teamId);
     this.tourContenders = [
@@ -639,23 +656,40 @@ export class App {
         return { id: r.id, name: shortName(r), team: tm?.name ?? '', teamColor: tm?.jersey[0] ?? '#888', isPlayer: false, young: r.young };
       }),
     ];
-    this.generating = false;
-    this.prepareStage();
+    await this.prepareStage();
   }
 
-  /** Prépare l'étape courante : génère la route, calcule les points à enjeu, montre l'intro. */
-  private prepareStage(): void {
-    const tour = this.tour, net = this.tourNet;
-    if (!tour || !net) return;
-    const region = regionById(tour.region)!;
+  /** Prépare l'étape courante : génère la route (circuit IGN par ville, ou repli simulé), les points à enjeu, puis l'intro. */
+  private async prepareStage(): Promise<void> {
+    const tour = this.tour;
+    if (!tour) return;
     const stage = tour.stages[tour.current];
-    const res = buildLoop(net, region.center, stage.km, { loop: stage.kind !== 'itt', seed: tour.seed + stage.n * 131 });
-    if (!res) { this.message = t('balade.failed'); this.renderHome(); return; }
-    const route = Route.fromPoints(`${t(tour.nameKey)} — ${t('stage.n', { n: stage.n })}`, res.points);
+    const center = stage.host ?? regionById(tour.region!)!.center;
+    const loop = stage.kind !== 'itt';
+    const stageSeed = tour.seed + stage.n * 131;
+    let points: GpxPoint[] | undefined;
+    let world: 'ign' | 'sim' = 'ign';
+    if (stage.host) {
+      // Tour de France : circuit sur vraies routes IGN autour de la ville-hôte, téléchargé par étape
+      this.generating = true; this.message = ''; this.renderHome();
+      try {
+        const { net } = await fetchRoadGraph(center, stage.km);
+        points = buildLoop(net, center, stage.km, { loop, seed: stageSeed })?.points;
+      } catch { /* IGN indisponible → repli simulé ci-dessous */ }
+      this.generating = false;
+      if (!points) { points = syntheticLoop(center, stage.km, stage.terrain ?? 'flat', stageSeed); world = 'sim'; }
+    } else {
+      // Tour de la carte : un seul réseau routier téléchargé au départ
+      if (!this.tourNet) return;
+      points = buildLoop(this.tourNet, center, stage.km, { loop, seed: stageSeed })?.points;
+      if (!points) { this.message = t('balade.failed'); this.renderHome(); return; }
+    }
+    const title = stage.host && stage.from ? `${stage.from} → ${stage.host.name}` : `${t(tour.nameKey)} — ${t('stage.n', { n: stage.n })}`;
+    const route = Route.fromPoints(title, points);
     const profile = profileFrom(route.length, (d) => { const sm = route.sampleAt(d); return { ele: sm.ele, surface: sm.surface }; });
     // pas de sprints intermédiaires ni de sommets classés en contre-la-montre
     const scoring = stage.kind === 'road' ? buildScoringPoints(profile, route.length) : [];
-    this.tourStage = { stage, route, scoring };
+    this.tourStage = { stage, route, scoring, world };
     this.showStageIntro();
   }
 
@@ -666,10 +700,14 @@ export class App {
     document.querySelector('.modal')?.remove();
     const modal = document.createElement('div');
     modal.className = 'modal';
+    // libellé du type d'étape : relief pour une étape en ligne du Tour de France, sinon type d'épreuve
+    const kindKey = (ts.stage.kind === 'road' && ts.stage.terrain ? `stage.${ts.stage.terrain}` : `stage.${ts.stage.kind}`) as I18nKey;
+    const place = ts.stage.host && ts.stage.from ? `<h4 class="sub">${escapeHtml(ts.stage.from)} → ${escapeHtml(ts.stage.host.name)}</h4>` : '';
     modal.innerHTML = `
       <div class="card">
         <h2>${escapeHtml(t(tour.nameKey))}</h2>
-        <h3>${t('stage.n', { n: ts.stage.n })} / ${tour.stages.length} · ${t(`stage.${ts.stage.kind}` as I18nKey)}</h3>
+        <h3>${t('stage.n', { n: ts.stage.n })} / ${tour.stages.length} · ${t(kindKey)}</h3>
+        ${place}
         <p>${fmtKm(ts.route.length)} km · ${fmtNum(ts.route.totalAscent)} m D+</p>
         <div class="row">
           <button class="primary" data-act="go">${t('tour.startStage')}</button>
@@ -683,7 +721,7 @@ export class App {
         modal.remove();
         // prologue et CLM par équipe = contre-la-montre ; étapes en ligne = course classique
         this.setup.raceType = ts.stage.kind === 'road' ? 'road' : 'tt';
-        this.openGarage({ kind: 'gpx', route: ts.route, world: 'ign' });
+        this.openGarage({ kind: 'gpx', route: ts.route, world: ts.world });
       } else if (act === 'quit') {
         modal.remove();
         this.endTour();
@@ -735,7 +773,7 @@ export class App {
       if (!(e.target as HTMLElement).closest('[data-act="next"]')) return;
       modal.remove();
       this.exitRide();
-      if (done) this.showTourFinal(); else this.prepareStage();
+      if (done) this.showTourFinal(); else void this.prepareStage();
     });
   }
 

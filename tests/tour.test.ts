@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   timeClassification, pointsClassification, komClassification, youngClassification,
   jerseys, pointsFor, FINISH_POINTS, KOM_POINTS, stageFatigue, applyStageFatigue,
-  tourStages, buildTour, finishScores, buildScoringPoints, assembleStageScore, teamTimeOrder,
+  tourStages, buildTour, buildTourDeFrance, finishScores, buildScoringPoints, assembleStageScore, teamTimeOrder,
   type Contender, type StageScore,
 } from '../src/ride/tour';
 import type { RiderRecord } from '../src/ride/ai/roster';
@@ -159,6 +159,42 @@ describe('points à enjeu et assemblage du score d\'étape', () => {
     expect(by.a.komPts).toBe(10);
     expect(by.c.komPts).toBe(8);
     expect(by.b.komPts).toBe(0);
+  });
+});
+
+describe('Tour de France (buildTourDeFrance)', () => {
+  it('produit 18 étapes avec 2 CLM individuels, 1 CLM par équipe et une arrivée à Paris', () => {
+    const tour = buildTourDeFrance(120, 42);
+    expect(tour.nameKey).toBe('tour.france');
+    expect(tour.region).toBeNull();
+    expect(tour.stages).toHaveLength(18);
+    expect(tour.stages.filter((s) => s.kind === 'itt')).toHaveLength(2);
+    expect(tour.stages.filter((s) => s.kind === 'ttt')).toHaveLength(1);
+    expect(tour.stages[0].kind).toBe('itt'); // prologue
+    const last = tour.stages[17];
+    expect(last.host?.name).toContain('Paris');
+    // chaque étape porte une ville-hôte avec coordonnées, et une ville de départ
+    for (const s of tour.stages) {
+      expect(s.host && typeof s.host.lat === 'number' && typeof s.host.lon === 'number').toBe(true);
+      expect(s.from).toBeTruthy();
+      expect(s.km).toBeGreaterThan(0);
+    }
+    // l'arrivée d'une étape est le départ de la suivante
+    expect(tour.stages[2].from).toBe(tour.stages[1].host?.name);
+  });
+
+  it('les étapes de montagne sont plus courtes que les étapes de plaine', () => {
+    const tour = buildTourDeFrance(150, 7);
+    const flat = tour.stages.find((s) => s.kind === 'road' && s.terrain === 'flat');
+    const mtn = tour.stages.find((s) => s.kind === 'road' && s.terrain === 'mountain');
+    expect(flat!.km).toBe(150);
+    expect(mtn!.km).toBeLessThan(flat!.km);
+  });
+
+  it('est déterministe à graine égale', () => {
+    const a = buildTourDeFrance(100, 99).stages.map((s) => s.host?.name).join('|');
+    const b = buildTourDeFrance(100, 99).stages.map((s) => s.host?.name).join('|');
+    expect(a).toBe(b);
   });
 });
 
