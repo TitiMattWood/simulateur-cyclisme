@@ -12,7 +12,8 @@
  *  - JEUNE (maillot blanc) : classement au temps restreint aux coureurs « jeunes ».
  */
 import type { RegionId } from '../data/regions';
-import type { RiderRecord } from './ai/roster';
+import { CITIES, FINAL_CITY, type City, type Terrain } from '../data/cities';
+import { rng, type RiderRecord } from './ai/roster';
 import type { StageProfile } from '../physics/marginalGains';
 import type { I18nKey } from '../i18n';
 
@@ -25,6 +26,12 @@ export interface Stage {
   kind: StageKind;
   /** distance visée (km) */
   km: number;
+  /** Tour de France : ville-étape = centre du circuit généré (sinon on prend le centre de la carte) */
+  host?: { name: string; lat: number; lon: number };
+  /** Tour de France : nom de la ville de départ (l'arrivée est la ville-hôte) */
+  from?: string;
+  /** Tour de France : étiquette du relief (plat, vallonné, montagne) pour l'affichage */
+  terrain?: Terrain;
 }
 
 /** Score d'un coureur sur UNE étape (produit par la course). */
@@ -69,7 +76,8 @@ export interface ClassLine {
 
 export interface StageRace {
   nameKey: I18nKey;
-  region: RegionId;
+  /** carte support (Tour régional) ou null (Tour de France : chaque étape a sa ville-hôte) */
+  region: RegionId | null;
   seed: number;
   /** km max choisi par le joueur pour les étapes en ligne */
   maxKm: number;
@@ -220,6 +228,70 @@ export function buildTour(region: RegionId, maxKm: number, seed: number): StageR
     nameKey: region === 'mabanlieue' ? 'tour.mabanlieue' : 'tour.goldcoast',
     region, seed, maxKm, stages: tourStages(maxKm), current: 0, results: [],
   };
+}
+
+/**
+ * Patron des 18 étapes du Tour de France : prologue (CLM) et un CLM tardif, un CLM par équipe,
+ * et 15 étapes en ligne, avec une alternance de relief réaliste (montagne en semaines 2-3).
+ */
+const TDF_PLAN: Array<{ kind: StageKind; terrain: Terrain }> = [
+  { kind: 'itt', terrain: 'flat' },     // 1 prologue
+  { kind: 'road', terrain: 'flat' },    // 2
+  { kind: 'road', terrain: 'flat' },    // 3
+  { kind: 'ttt', terrain: 'flat' },     // 4 CLM par équipe
+  { kind: 'road', terrain: 'hilly' },   // 5
+  { kind: 'road', terrain: 'flat' },    // 6
+  { kind: 'road', terrain: 'mountain' },// 7
+  { kind: 'road', terrain: 'mountain' },// 8
+  { kind: 'road', terrain: 'hilly' },   // 9
+  { kind: 'road', terrain: 'flat' },    // 10
+  { kind: 'road', terrain: 'mountain' },// 11
+  { kind: 'road', terrain: 'mountain' },// 12
+  { kind: 'itt', terrain: 'hilly' },    // 13 CLM tardif
+  { kind: 'road', terrain: 'hilly' },   // 14
+  { kind: 'road', terrain: 'mountain' },// 15
+  { kind: 'road', terrain: 'flat' },    // 16
+  { kind: 'road', terrain: 'mountain' },// 17
+  { kind: 'road', terrain: 'flat' },    // 18 Paris
+];
+
+/** Distance (km) d'une étape du Tour de France selon son type et son relief. */
+function tdfKm(kind: StageKind, terrain: Terrain, maxKm: number): number {
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  if (kind === 'itt') return Math.round(clamp(maxKm * 0.35, 6, 15));
+  if (kind === 'ttt') return Math.round(clamp(maxKm * 0.55, 10, 25));
+  return Math.round(terrain === 'mountain' ? maxKm * 0.85 : maxKm); // étapes de montagne plus courtes
+}
+
+/**
+ * Construit le plan du Tour de France : 18 étapes à travers de vraies villes françaises,
+ * choisies selon le relief voulu, l'arrivée finale sur les Champs-Élysées. Chaque étape porte
+ * sa ville-hôte (centre du circuit généré) et la ville de départ (hôte de l'étape précédente).
+ */
+export function buildTourDeFrance(maxKm: number, seed: number): StageRace {
+  const rnd = rng(seed);
+  const used = new Set<string>();
+  const pick = (terrain: Terrain): City => {
+    let pool = CITIES.filter((c) => c.terrain === terrain && !used.has(c.name));
+    if (!pool.length) pool = CITIES.filter((c) => !used.has(c.name));
+    if (!pool.length) pool = CITIES;
+    const c = pool[Math.floor(rnd() * pool.length)];
+    used.add(c.name);
+    return c;
+  };
+  const stages: Stage[] = [];
+  let prev = '';
+  TDF_PLAN.forEach((p, i) => {
+    const last = i === TDF_PLAN.length - 1;
+    const city = last ? FINAL_CITY : pick(p.terrain);
+    stages.push({
+      n: i + 1, kind: p.kind, km: tdfKm(p.kind, p.terrain, maxKm),
+      host: { name: city.name, lat: city.lat, lon: city.lon },
+      from: prev || city.name, terrain: city.terrain,
+    });
+    prev = city.name;
+  });
+  return { nameKey: 'tour.france', region: null, seed, maxKm, stages, current: 0, results: [] };
 }
 
 /** Un point qui rapporte des points pendant l'étape : sprint intermédiaire ou sommet de côte. */

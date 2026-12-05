@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { LocalProjection } from '../src/geo/projection';
 import { RoadNetwork } from '../src/world/roads';
 import type { GeoFeature } from '../src/geo/ign';
-import { buildLoop } from '../src/ride/routeGen';
+import { buildLoop, syntheticLoop } from '../src/ride/routeGen';
 import { regionForPoints } from '../src/data/regions';
 
 const proj = new LocalProjection(47.32, 5.04);
@@ -80,5 +80,36 @@ describe('détection de région', () => {
     expect(regionForPoints(cergy)?.id).toBe('mabanlieue');
     const alpe = [{ lat: 45.09, lon: 6.07 }, { lat: 45.05, lon: 6.03 }];
     expect(regionForPoints(alpe)).toBeNull();
+  });
+});
+
+describe('boucle procédurale de repli (syntheticLoop)', () => {
+  const center = { lat: 45.09, lon: 6.07 };
+  const p = new LocalProjection(center.lat, center.lon);
+  const lengthM = (pts: Array<{ lat: number; lon: number }>): number => {
+    let L = 0;
+    for (let i = 1; i < pts.length; i++) {
+      const a = p.toLocal(pts[i - 1].lat, pts[i - 1].lon);
+      const b = p.toLocal(pts[i].lat, pts[i].lon);
+      L += Math.hypot(b.x - a.x, b.z - a.z);
+    }
+    return L;
+  };
+
+  it('fait une longueur proche de la cible et une boucle fermée', () => {
+    const pts = syntheticLoop(center, 30, 'flat', 1);
+    const L = lengthM(pts);
+    expect(L).toBeGreaterThan(24000);
+    expect(L).toBeLessThan(40000);
+    // premier et dernier point confondus (boucle)
+    expect(Math.abs(pts[0].lat - pts[pts.length - 1].lat)).toBeLessThan(1e-9);
+    expect(Math.abs(pts[0].lon - pts[pts.length - 1].lon)).toBeLessThan(1e-9);
+  });
+
+  it('crée un vrai col en montagne (dénivelé marqué), peu de relief en plaine', () => {
+    const eles = (terrain: 'flat' | 'mountain') => syntheticLoop(center, 40, terrain, 3).map((q) => q.ele ?? 0);
+    const range = (a: number[]) => Math.max(...a) - Math.min(...a);
+    expect(range(eles('mountain'))).toBeGreaterThan(250);
+    expect(range(eles('flat'))).toBeLessThan(40);
   });
 });

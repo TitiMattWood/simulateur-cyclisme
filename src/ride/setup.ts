@@ -43,13 +43,17 @@ export interface RideSetup {
   raceType: RaceType;
   /** Course : épreuve d'un jour (« single ») ou tour à étapes (« tour ») */
   raceFormat: RaceFormat;
+  /** Tour à étapes : sur une carte (« region ») ou Tour de France (« france », 18 étapes) */
+  tourMode: TourMode;
 }
 
 /** Format d'une course : une épreuve d'un jour ou un tour à étapes. */
 export type RaceFormat = 'single' | 'tour';
+/** Type de tour à étapes : sur une des cartes, ou le Tour de France. */
+export type TourMode = 'region' | 'france';
 
 export function defaultSetup(): RideSetup {
-  return { mode: 'free', riders: 6, pace: 0.65, wait: true, relay: true, difficulty: 'equal', raceKm: 20, wind: 'none', windDir: 'cross', signSprints: true, baladeRegion: null, baladeKm: 25, baladeLoop: true, raceTeams: 4, raceRidersTotal: 16, raceType: 'road', raceFormat: 'single' };
+  return { mode: 'free', riders: 6, pace: 0.65, wait: true, relay: true, difficulty: 'equal', raceKm: 20, wind: 'none', windDir: 'cross', signSprints: true, baladeRegion: null, baladeKm: 25, baladeLoop: true, raceTeams: 4, raceRidersTotal: 16, raceType: 'road', raceFormat: 'single', tourMode: 'region' };
 }
 
 /** Répartit `total` coureurs sur `parts` équipes (≤ `maxPer` chacune), le plus équitablement possible. */
