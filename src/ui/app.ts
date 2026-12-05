@@ -423,6 +423,11 @@ export class App {
         <button class="tile ${topMode === 'course' ? 'sel' : ''}" data-top="course"><span class="ico">🏁</span><b>${t('top.course')}</b><small>${t('top.course.sub')}</small></button>
       </div>
       ${topMode === 'balade' ? baladeSettings : courseSettings}
+      <details class="pf-sec"><summary>${t('setup.ambiance')}</summary><div class="pf-body">
+        <label class="check"><input type="checkbox" id="su-sound" ${su.sound ? 'checked' : ''}> ${t('setup.sound')}</label>
+        <label class="check"><input type="checkbox" id="su-announcer" ${su.announcer ? 'checked' : ''}> ${t('setup.announcer')}</label>
+        <p class="hint">${t('setup.ambianceHint')}</p>
+      </div></details>
       <details class="pf-sec" ${sel?.entry ? 'open' : ''}><summary>${t('ride.routes')}</summary><div class="pf-body">
         ${worlds.map((w) => `
           <h4 class="sub">${t(`world.${w}` as I18nKey)}</h4>
@@ -568,6 +573,8 @@ export class App {
     $<HTMLInputElement>(this.ui, '#su-wait')?.addEventListener('change', (e) => saveSetup({ wait: (e.target as HTMLInputElement).checked }, false));
     $<HTMLInputElement>(this.ui, '#su-relay')?.addEventListener('change', (e) => saveSetup({ relay: (e.target as HTMLInputElement).checked }, false));
     $<HTMLInputElement>(this.ui, '#su-signs')?.addEventListener('change', (e) => saveSetup({ signSprints: (e.target as HTMLInputElement).checked }, false));
+    $<HTMLInputElement>(this.ui, '#su-sound')?.addEventListener('change', (e) => saveSetup({ sound: (e.target as HTMLInputElement).checked }, false));
+    $<HTMLInputElement>(this.ui, '#su-announcer')?.addEventListener('change', (e) => saveSetup({ announcer: (e.target as HTMLInputElement).checked }, false));
     $<HTMLSelectElement>(this.ui, '#su-km')?.addEventListener('change', (e) => saveSetup({ raceKm: Number((e.target as HTMLSelectElement).value) }, false));
     $<HTMLSelectElement>(this.ui, '#su-wind')?.addEventListener('change', (e) => saveSetup({ wind: (e.target as HTMLSelectElement).value as RideSetup['wind'] }));
     $<HTMLSelectElement>(this.ui, '#su-winddir')?.addEventListener('change', (e) => saveSetup({ windDir: (e.target as HTMLSelectElement).value as RideSetup['windDir'] }, false));
@@ -1340,6 +1347,7 @@ export class App {
       onPauseMenu: () => this.showPause(),
       onFinish: (summary, samples, ranking, stageScores) => this.onRideFinish(summary, samples, ranking, stageScores),
       portrait: (look) => riderPortrait(this.engine.renderer, look),
+      onAmbiance: (sound, announcer) => { Object.assign(this.setup, { sound, announcer }); writeSave(this.save); },
     }, this.setup, raceCtx);
     ride.scene.environment = this.engine.environment();
     ride.scene.environmentIntensity = 0.45;

@@ -21,6 +21,9 @@ import { assembleStageScore, teamTimeOrder, type ScoringPoint, type StageScore }
 import { sunPosition, skyLook, type SkyWeather } from '../world/daylight';
 import { fetchWeather, windVector } from '../geo/weather';
 import { RaceHud } from '../ui/raceHud';
+import { SoundManager } from '../audio/sound';
+import { Speaker } from '../audio/speaker';
+import { Crowd, crowdPlacements } from '../render/crowd';
 import { SignSprints, SPRINT_DISTANCE, SPRINT_XP } from './signSprint';
 import { lookFromProfile, type RiderLook } from '../render/look';
 import { CameraRig, CAM_MODES, type CamMode } from '../render/cameras';
@@ -64,6 +67,8 @@ export interface RideCallbacks {
   onFinish(summary: RideSummary, samples: Sample[], ranking: RankEntry[], stageScores?: StageScore[]): void;
   /** portrait (« photo de profil ») d'un coureur, rendu depuis son modèle 3D */
   portrait?(look: RiderLook): string;
+  /** l'utilisateur a basculé le son / le speaker en cours de sortie (pour mémoriser le réglage) */
+  onAmbiance?(sound: boolean, announcer: boolean): void;
 }
 
 /** Contexte « tour à étapes » : roster fixe (fatigue reportée) et points à enjeu de l'étape. */
@@ -166,6 +171,14 @@ export class RideView implements View {
   private raceFinish: number | null = null;
   /** tour à étapes : passages aux points à enjeu (sprints intermédiaires, sommets), dans l'ordre */
   private crossed: { kind: 'sprint' | 'kom'; dist: number; order: string[]; done: Set<string> }[] = [];
+  /** ambiance : son procédural, speaker (voix) et public au bord de la route */
+  private sound: SoundManager | null = null;
+  private speaker: Speaker | null = null;
+  private crowd: Crowd | null = null;
+  /** dernière seconde entière passée au décompte (pour ne biper qu'une fois par seconde) */
+  private lastCountSec = -1;
+  /** le « dernier kilomètre » a-t-il déjà été annoncé ? */
+  private finalKmSaid = false;
   /** sprints pancartes (sortie en groupe) */
   private sprints: SignSprints | null = null;
   private signModels = new Map<number, THREE.Group>();
@@ -377,7 +390,7 @@ export class RideView implements View {
     if (su.windDir === 'head') this.wind = { x: -s0.dirX * w, z: -s0.dirZ * w };
     else if (su.windDir === 'tail') this.wind = { x: s0.dirX * w, z: s0.dirZ * w };
     else this.wind = { x: -s0.dirZ * w, z: s0.dirX * w };
-    if (su.mode === 'free') return;
+    if (su.mode === 'free') { this.buildAmbiance(); return; }
     if (su.mode === 'race') this.raceFinish = this.track.open ? this.dist + su.raceKm * 1000 : this.track.length;
     const p = this.profile;
     this.peloton = new Peloton(su, p.ftp, p.appearance.style, this.dist, Math.floor(Math.random() * 1e6), { playerTeam: p.teamId, roster: this.raceCtx?.roster, ttt: this.raceCtx?.ttt });
@@ -415,6 +428,23 @@ export class RideView implements View {
     };
     this.raceHud = new RaceHud(this.overlay);
     if (su.mode === 'group' && su.signSprints) this.sprints = new SignSprints(this.track, this.net);
+    this.buildAmbiance();
+  }
+
+  /** Met en place l'ambiance : son procédural, speaker (en course/groupe) et public au bord de la route. */
+  private buildAmbiance(): void {
+    const su = this.setup;
+    this.sound = new SoundManager(su.sound !== false);
+    // le speaker n'a de sens que quand il y a une course à commenter
+    if (su.mode !== 'free') this.speaker = new Speaker(su.announcer !== false);
+    const koms = this.crossed.filter((c) => c.kind === 'kom').map((c) => c.dist);
+    const start = this.peloton?.tt ? this.rampBase : 0;
+    const finish = this.raceFinish ?? this.track.length;
+    const placements = crowdPlacements({
+      length: this.track.length, start, finish, koms,
+      villages: true, seed: (start * 13 + koms.length * 7) | 0, density: this.q.roadside,
+    });
+    this.crowd = new Crowd(this.scene, this.track, this.path, placements, this.q.roadside);
   }
 
   /** Panneau d'entrée d'agglomération (blanc à bord rouge, nom de la commune), au bord droit de la route. */
@@ -496,10 +526,13 @@ export class RideView implements View {
         this.bonusXp += SPRINT_XP;
         this.sprintWins++;
         this.raceHud?.announce({ key: 'ev.signWon', name: sign.name });
+        this.speaker?.event({ key: 'ev.signWon', name: sign.name });
+        this.sound?.cheer(0.9);
       } else if (ai) {
         sign.state = 'done';
         sign.winner = ai.name;
         this.raceHud?.announce({ key: 'ev.signLost', name: ai.name });
+        this.speaker?.event({ key: 'ev.signLost', name: ai.name });
       }
     }
   }
@@ -517,7 +550,8 @@ export class RideView implements View {
     if (!this.crossed.length || !this.peloton) return;
     for (const c of this.crossed) {
       const newly: { id: string; d: number }[] = [];
-      if (this.dist >= c.dist && !c.done.has('player')) newly.push({ id: 'player', d: this.dist });
+      const playerNew = this.dist >= c.dist && !c.done.has('player');
+      if (playerNew) newly.push({ id: 'player', d: this.dist });
       for (const r of this.peloton.riders) {
         const id = r.record?.id;
         if (id && r.dist >= c.dist && !c.done.has(id)) newly.push({ id, d: r.dist });
@@ -525,6 +559,11 @@ export class RideView implements View {
       if (!newly.length) continue;
       newly.sort((a, b) => b.d - a.d); // le plus avancé passe en premier
       for (const n of newly) { c.done.add(n.id); c.order.push(n.id); }
+      // ambiance quand le joueur franchit le point à enjeu
+      if (playerNew) {
+        if (c.kind === 'kom') { this.sound?.bell(); this.sound?.cheer(0.8); this.speaker?.phrase('say.kom', undefined, true); }
+        else { this.sound?.cheer(0.6); this.speaker?.phrase('say.sprint', { name: this.profile.name || t('rep.you') }); }
+      }
     }
   }
 
@@ -634,6 +673,21 @@ export class RideView implements View {
       case 'u': case 'U': this.uTurn(); break;
       case 'c': case 'C': this.rig.next(); break;
       case 'h': case 'H': this.hud?.toggle(); break;
+      case 'm': case 'M': {
+        const on = this.sound?.toggle() ?? false;
+        this.setup.sound = on;
+        this.raceHud?.note(t(on ? 'ambiance.soundOn' : 'ambiance.soundOff'));
+        this.cb.onAmbiance?.(this.setup.sound, this.setup.announcer);
+        break;
+      }
+      case 'v': case 'V': {
+        if (!this.speaker?.available) break;
+        const on = this.speaker.toggle();
+        this.setup.announcer = on;
+        this.raceHud?.note(t(on ? 'ambiance.voiceOn' : 'ambiance.voiceOff'));
+        this.cb.onAmbiance?.(this.setup.sound, this.setup.announcer);
+        break;
+      }
       case ' ': case 'p': case 'P': case 'Escape':
         e.preventDefault();
         this.pause();
@@ -828,8 +882,19 @@ export class RideView implements View {
       this.live.cadence = this.live.power > 0 ? Math.min(140, cadenceFor(this.dyn.v, this.gears.development)) : 0;
     }
     if (this.state === 'riding' && this.startHold > 0) {
+      const before = this.startHold;
       this.startHold = Math.max(0, this.startHold - dt);
+      const sec = Math.ceil(this.startHold);
+      if (this.startHold > 0 && sec !== this.lastCountSec) {
+        this.lastCountSec = sec;
+        this.sound?.beep();
+        this.speaker?.say(String(sec), true);
+      }
       this.raceHud?.setCountdown(this.startHold > 0 ? this.startHold : null);
+      if (before > 0 && this.startHold <= 0) { // top de départ
+        this.sound?.go();
+        this.speaker?.phrase('say.go', undefined, true);
+      }
     }
     if (this.startRamp) this.updateHolder(dt);
     // sur la rampe de départ (CLM) : le joueur et le peloton restent figés jusqu'au top
@@ -863,19 +928,32 @@ export class RideView implements View {
         this.playerLateral += (this.peloton.bestLateralFor(me) - this.playerLateral) * Math.min(1, dt * 0.8);
         this.peloton.step(dt, me, this.pelEnv);
         this.playerDraft = this.peloton.playerDraft;
-        for (const e of this.peloton.takeEvents()) this.raceHud?.announce(e);
+        for (const e of this.peloton.takeEvents()) { this.raceHud?.announce(e); this.speaker?.event(e); }
         this.updateSprints(dt);
         this.trackCrossings();
       } else {
         this.playerDraft = 1;
       }
+      // approche de l'arrivée : annonce du dernier kilomètre
+      if (this.raceFinish !== null && !this.finalKmSaid) {
+        const toGo = this.raceFinish - this.dist;
+        if (toGo > 0 && toGo <= 1000) {
+          this.finalKmSaid = true;
+          this.speaker?.phrase('say.finalKm', undefined, true);
+          this.sound?.cheer(0.5);
+        }
+      }
       if (this.raceFinish !== null && this.finishTime === null && this.dist >= this.raceFinish) {
         this.finishTime = this.elapsed;
         this.raceHud?.announce({ key: 'ev.finish' });
+        this.sound?.cheer(1);
+        this.speaker?.phrase('say.finish', undefined, true);
         if (this.track.open) window.setTimeout(() => this.finish(), 2500);
       }
       if (!this.track.open && this.dist >= this.track.length - 0.5) this.finish();
     }
+    // murmure de foule selon la proximité du prochain attroupement (audible à ~120 m)
+    if (this.crowd && this.sound) this.sound.setCrowd(Math.max(0, 1 - this.crowd.nearestDist(this.dist) / 120));
     this.power3.push(this.live.power);
     const maxLen = Math.max(1, Math.round(3 / Math.max(dt, 1 / 120)));
     while (this.power3.length > maxLen) this.power3.shift();
@@ -1028,6 +1106,9 @@ export class RideView implements View {
     this.rider.dispose();
     this.disposeRamp();
     this.raceHud?.dispose();
+    this.sound?.dispose();
+    this.speaker?.dispose();
+    this.crowd?.dispose();
     for (const m of [...this.aiModels, ...this.aiLow, ...this.preview.map((p) => p.model)]) m.dispose();
   }
 }
