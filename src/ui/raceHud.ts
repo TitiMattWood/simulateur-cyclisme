@@ -40,6 +40,11 @@ export class RaceHud {
         <div class="draft-head"><b>${t('race.draft')}</b><span data-q="dtext"></span></div>
         <div class="draft-bar"><div data-q="dbar"></div></div>
       </div>
+      <div class="hud-box coach-box" data-q="coachbox" hidden>
+        <div class="coach-obj" data-q="coachobj"></div>
+        <div class="coach-target"><span class="ct-aim" data-q="coachaim"></span><span class="ct-now" data-q="coachnow"></span></div>
+        <div class="coach-wbal"><div data-q="coachwbal"></div></div>
+      </div>
       <div class="hud-box board" data-q="board"></div>
       <div class="sign-box" data-q="sign"></div>
       <div class="race-toast" data-q="toast"></div>
@@ -52,10 +57,33 @@ export class RaceHud {
     this.toast = q('toast');
     this.signBox = q('sign');
     this.countEl = q('count');
+    this.coachBox = q('coachbox');
+    this.coachObj = q('coachobj');
+    this.coachAim = q('coachaim');
+    this.coachNow = q('coachnow');
+    this.coachWbal = q('coachwbal');
   }
 
   private signBox: HTMLElement;
   private countEl: HTMLElement;
+  private coachBox: HTMLElement;
+  private coachObj: HTMLElement;
+  private coachAim: HTMLElement;
+  private coachNow: HTMLElement;
+  private coachWbal: HTMLElement;
+
+  /** Panneau du directeur sportif : objectifs, cible de watts (couleur selon l'écart) et réserve. */
+  setCoach(s: { targetW: number; power: number; wBalFrac: number; objective: string } | null): void {
+    if (!s) { this.coachBox.hidden = true; return; }
+    this.coachBox.hidden = false;
+    this.coachObj.textContent = s.objective;
+    this.coachAim.textContent = `🎯 ${Math.round(s.targetW)} W`;
+    this.coachNow.textContent = `${Math.round(s.power)} W`;
+    const ratio = s.targetW > 0 ? s.power / s.targetW : 1;
+    this.coachNow.className = `ct-now ${ratio > 1.12 ? 'over' : ratio < 0.85 ? 'under' : 'ok'}`;
+    this.coachWbal.style.width = `${Math.round(Math.max(0, Math.min(1, s.wBalFrac)) * 100)}%`;
+    this.coachWbal.className = s.wBalFrac < 0.2 ? 'low' : s.wBalFrac < 0.5 ? 'mid' : '';
+  }
 
   /** Décompte du départ en CLM : secondes restantes, puis « Partez ! » ; null = top (efface après). */
   setCountdown(sec: number | null): void {

@@ -23,6 +23,7 @@ import { fetchWeather, windVector } from '../geo/weather';
 import { RaceHud } from '../ui/raceHud';
 import { SoundManager } from '../audio/sound';
 import { Speaker } from '../audio/speaker';
+import { DirectorSportif } from './ai/coach';
 import { Crowd, crowdPlacements } from '../render/crowd';
 import { SignSprints, SPRINT_DISTANCE, SPRINT_XP } from './signSprint';
 import { lookFromProfile, type RiderLook } from '../render/look';
@@ -67,8 +68,8 @@ export interface RideCallbacks {
   onFinish(summary: RideSummary, samples: Sample[], ranking: RankEntry[], stageScores?: StageScore[]): void;
   /** portrait (« photo de profil ») d'un coureur, rendu depuis son modèle 3D */
   portrait?(look: RiderLook): string;
-  /** l'utilisateur a basculé le son / le speaker en cours de sortie (pour mémoriser le réglage) */
-  onAmbiance?(sound: boolean, announcer: boolean): void;
+  /** l'utilisateur a basculé le son / le speaker / le directeur sportif en sortie (pour mémoriser) */
+  onAmbiance?(sound: boolean, announcer: boolean, coach: boolean): void;
 }
 
 /** Contexte « tour à étapes » : roster fixe (fatigue reportée) et points à enjeu de l'étape. */
@@ -175,6 +176,19 @@ export class RideView implements View {
   private sound: SoundManager | null = null;
   private speaker: Speaker | null = null;
   private crowd: Crowd | null = null;
+  /** directeur sportif (coach dans l'oreillette), en course seulement */
+  private coach: DirectorSportif | null = null;
+  /** le DS a-t-il annoncé les objectifs au départ ? + cumul de puissance pour le bilan */
+  private coachBriefed = false;
+  private coachPowerSum = 0;
+  private coachTime = 0;
+  private coachDropped = false;
+  /** secondes restantes où une attaque adverse est « chaude » (pour la cible de watts) */
+  private coachAttackT = 0;
+  /** texte des objectifs (préparé une fois) et dernière sortie de coach.update pour le HUD */
+  private coachObjText = '';
+  private coachTargetW = 0;
+  private coachWbal = 1;
   /** dernière seconde entière passée au décompte (pour ne biper qu'une fois par seconde) */
   private lastCountSec = -1;
   /** le « dernier kilomètre » a-t-il déjà été annoncé ? */
@@ -445,6 +459,15 @@ export class RideView implements View {
       villages: true, seed: (start * 13 + koms.length * 7) | 0, density: this.q.roadside,
     });
     this.crowd = new Crowd(this.scene, this.track, this.path, placements, this.q.roadside);
+    // directeur sportif : courses seulement (pas en balade ni en groupe)
+    if (su.mode === 'race' && this.peloton) {
+      const stageKind = this.raceCtx?.ttt ? 'ttt' : this.peloton.tt ? 'itt' : 'road';
+      this.coach = new DirectorSportif({
+        ftp: this.profile.ftp, stageKind, fieldSize: this.peloton.riders.length + 1,
+        difficulty: su.difficulty, enabled: su.coach !== false,
+      });
+      this.coachObjText = this.coach.objectives.map((o) => t(o.labelKey, o.labelParams)).join(' · ');
+    }
   }
 
   /** Panneau d'entrée d'agglomération (blanc à bord rouge, nom de la commune), au bord droit de la route. */
@@ -677,7 +700,7 @@ export class RideView implements View {
         const on = this.sound?.toggle() ?? false;
         this.setup.sound = on;
         this.raceHud?.note(t(on ? 'ambiance.soundOn' : 'ambiance.soundOff'));
-        this.cb.onAmbiance?.(this.setup.sound, this.setup.announcer);
+        this.cb.onAmbiance?.(this.setup.sound, this.setup.announcer, this.setup.coach);
         break;
       }
       case 'v': case 'V': {
@@ -685,7 +708,15 @@ export class RideView implements View {
         const on = this.speaker.toggle();
         this.setup.announcer = on;
         this.raceHud?.note(t(on ? 'ambiance.voiceOn' : 'ambiance.voiceOff'));
-        this.cb.onAmbiance?.(this.setup.sound, this.setup.announcer);
+        this.cb.onAmbiance?.(this.setup.sound, this.setup.announcer, this.setup.coach);
+        break;
+      }
+      case 'd': case 'D': {
+        if (!this.coach?.available) break;
+        const on = this.coach.toggle();
+        this.setup.coach = on;
+        this.raceHud?.note(t(on ? 'ambiance.coachOn' : 'ambiance.coachOff'));
+        this.cb.onAmbiance?.(this.setup.sound, this.setup.announcer, this.setup.coach);
         break;
       }
       case ' ': case 'p': case 'P': case 'Escape':
@@ -928,11 +959,33 @@ export class RideView implements View {
         this.playerLateral += (this.peloton.bestLateralFor(me) - this.playerLateral) * Math.min(1, dt * 0.8);
         this.peloton.step(dt, me, this.pelEnv);
         this.playerDraft = this.peloton.playerDraft;
-        for (const e of this.peloton.takeEvents()) { this.raceHud?.announce(e); this.speaker?.event(e); }
+        for (const e of this.peloton.takeEvents()) {
+          this.raceHud?.announce(e);
+          this.speaker?.event(e);
+          if (e.key === 'ev.attack' && e.name) { this.coachAttackT = 4; this.coach?.rivalAttack(e.name); }
+        }
         this.updateSprints(dt);
         this.trackCrossings();
       } else {
         this.playerDraft = 1;
+      }
+      // directeur sportif : cible de watts, réserve d'énergie et conseils
+      if (this.coach) {
+        if (!this.coachBriefed) { this.coachBriefed = true; this.coach.brief(); }
+        this.coachPowerSum += this.live.power * dt;
+        this.coachTime += dt;
+        this.coachAttackT = Math.max(0, this.coachAttackT - dt);
+        const sg = this.sprints?.next(this.dist);
+        const sprintIn = sg && sg.state !== 'done' ? sg.dist - this.dist : null;
+        const out = this.coach.update(dt, this.live.power, {
+          grade: s.grade,
+          remaining: this.raceFinish !== null ? this.raceFinish - this.dist : null,
+          wBalFrac: 0, // rempli par le coach lui-même
+          rivalAttacking: this.coachAttackT > 0,
+          sprintIn,
+        });
+        this.coachTargetW = out.targetW;
+        this.coachWbal = out.wBalFrac;
       }
       // approche de l'arrivée : annonce du dernier kilomètre
       if (this.raceFinish !== null && !this.finalKmSaid) {
@@ -948,6 +1001,7 @@ export class RideView implements View {
         this.raceHud?.announce({ key: 'ev.finish' });
         this.sound?.cheer(1);
         this.speaker?.phrase('say.finish', undefined, true);
+        this.coachFinish();
         if (this.track.open) window.setTimeout(() => this.finish(), 2500);
       }
       if (!this.track.open && this.dist >= this.track.length - 0.5) this.finish();
@@ -1057,8 +1111,32 @@ export class RideView implements View {
             return sg && sg.state !== 'done' && sg.dist - this.dist < 900 ? { name: sg.name, dist: sg.dist - this.dist, live: sg.state === 'sprint' } : null;
           })(),
         });
+        // panneau du directeur sportif + suivi de position (adversaire devant, remontée, décrochage)
+        if (this.coach && this.finishTime === null) {
+          const rk = this.ranking();
+          const me = rk.findIndex((r) => r.isPlayer);
+          if (me >= 0) {
+            if (me === rk.length - 1 && rk.length > 2) this.coachDropped = true;
+            const ahead = rk[me - 1];
+            if (ahead) {
+              const gapSec = Math.max(0, (ahead.dist - rk[me].dist)) / Math.max(3, this.dyn.v);
+              if (gapSec < 12) this.coach.rivalAhead(ahead.name, gapSec);
+            }
+          }
+          this.raceHud?.setCoach({ targetW: this.coachTargetW, power: this.live.power, wBalFrac: this.coachWbal, objective: this.coachObjText });
+        }
       }
     }
+  }
+
+  /** Bilan des objectifs à l'arrivée (DS) : place, watts moyens, décrochage → annonce + note HUD. */
+  private coachFinish(): void {
+    if (!this.coach) return;
+    const rk = this.ranking();
+    const rank = rk.findIndex((r) => r.isPlayer) + 1;
+    const avgW = this.coachTime > 0 ? this.coachPowerSum / this.coachTime : 0;
+    const text = this.coach.finish({ rank: rank || rk.length, avgW, dropped: this.coachDropped });
+    window.setTimeout(() => this.raceHud?.note(text), 1200);
   }
 
   /**
@@ -1108,6 +1186,7 @@ export class RideView implements View {
     this.raceHud?.dispose();
     this.sound?.dispose();
     this.speaker?.dispose();
+    this.coach?.dispose();
     this.crowd?.dispose();
     for (const m of [...this.aiModels, ...this.aiLow, ...this.preview.map((p) => p.model)]) m.dispose();
   }
