@@ -1100,7 +1100,7 @@ export class RiderModel {
    * opts.standing : cycliste seul, debout à gauche du vélo (côté opposé à la transmission), la main
    * gauche posée sur la selle ; holdZ = écart (m) entre le cycliste et l'axe du vélo.
    */
-  constructor(look: RiderLook, opts: { trainer?: boolean; bikeOnly?: boolean; standing?: { holdZ: number } } = {}) {
+  constructor(look: RiderLook, opts: { trainer?: boolean; bikeOnly?: boolean; standing?: { holdZ: number }; noBike?: boolean } = {}) {
     // Le vélo est toujours modélisé en style arrondi ; le cycliste suit le style choisi.
     const facetRider = look.style === 'facet';
     const useUnits = (facet: boolean) => {
@@ -1788,7 +1788,8 @@ export class RiderModel {
     if (look.bottles >= 1) bottleOn(bb, headBot, 0.36, true);
     if (look.bottles >= 2) bottleOn(bb, seatTop, 0.42, false);
 
-    this.body.add(bike);
+    // noBike : on garde le cycliste seul (assistant qui tient un vélo tiers), sans son propre vélo
+    if (!opts.noBike) this.body.add(bike);
 
     // ----- Home trainer « direct drive » (roue arrière remplacée par le trainer)
     if (opts.trainer) {
