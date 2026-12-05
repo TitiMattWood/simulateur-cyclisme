@@ -29,5 +29,4 @@ export const START_POINTS: StartPoint[] = [
   { id: 'paris-arc', world: 'paris', name: 'Paris – Champs-Élysées', lat: 48.8698, lon: 2.3076 },
   { id: 'paris-montmartre', world: 'paris', name: 'Paris – Montmartre', lat: 48.8846, lon: 2.3404 },
   { id: 'albertville', world: 'montagne', name: 'Albertville', lat: 45.671, lon: 6.3968 },
-  { id: 'bourg-oisans', world: 'montagne', name: "Le Bourg-d'Oisans (pied de l'Alpe d'Huez)", lat: 45.0556, lon: 6.0306 },
 ];

@@ -76,8 +76,22 @@ describe('peloton', () => {
     expect(g.pel.riders).toHaveLength(29);
     const ds = g.pel.riders.map((r) => r.dist);
     expect(Math.max(...ds) - Math.min(...ds)).toBeLessThan(60);
-    const { pel } = ride({ mode: 'race', riders: 29, difficulty: 'equal' }, 230, 900, 5000);
+    const { pel } = ride({ mode: 'race', raceTeams: 6, raceRidersTotal: 30, difficulty: 'equal' }, 230, 900, 5000);
+    expect(pel.riders).toHaveLength(29); // 30 coureurs − le joueur
     expect(pel.riders.every((r) => r.finishTime !== null)).toBe(true);
+  });
+
+  it('en contre-la-montre, personne n’est abrité et le classement se fait au temps', () => {
+    const { pel, player } = ride({ mode: 'race', raceType: 'tt', raceTeams: 4, raceRidersTotal: 12, difficulty: 'equal' }, 240, 1200, 5000);
+    expect(pel.tt).toBe(true);
+    // aucune aspiration : chaque IA roule à découvert
+    expect(pel.riders.every((r) => r.draft === 1)).toBe(true);
+    expect(pel.playerDraft).toBe(1);
+    // tout le monde termine, classement ordonné par temps
+    expect(pel.riders.every((r) => r.finishTime !== null)).toBe(true);
+    const rank = pel.ranking({ ...player, name: 'Moi', finishTime: null });
+    const times = rank.filter((x) => x.finishTime !== null).map((x) => x.finishTime!);
+    expect([...times].sort((a, b) => a - b)).toEqual(times);
   });
 
   it('l’abri théorique du joueur dans la roue est cohérent', () => {

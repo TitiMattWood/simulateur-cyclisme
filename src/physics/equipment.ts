@@ -14,7 +14,7 @@ export type FrameId = 'climb' | 'aero' | 'gravel' | 'tt' | 'mtb';
 export type WheelId =
   | 'alu' | 'alu30' | 'c30' | 'c40' | 'c45' | 'c50' | 'c55' | 'c88'
   | 'clim45' | 'mono60' | 'saw58' | 'pro55' | 'pro65' | 'arc62'
-  | 'tt80d' | 'tt100d'
+  | 'tt80d' | 'tt100d' | 'tri3'
   | 'g54' | 'g30' | 'g25';
 export type SurfaceId = 'asphalt' | 'rough' | 'gravel' | 'dirt';
 
@@ -55,6 +55,8 @@ export interface Wheelset {
   rimDepthRear?: number;
   /** roue arrière pleine (lenticulaire) */
   rearDisc?: boolean;
+  /** roues à 3 bâtons (pas de rayons) */
+  triSpoke?: boolean;
   /** largeur interne de la jante (mm) : décide quel pneu « épouse » bien la jante */
   innerWidth: number;
   /** masse de la paire (g), pour l'affichage */
@@ -105,6 +107,11 @@ export const WHEELS: Record<WheelId, Wheelset> = {
   // (ENVE SES 100 PRO avant 815 g + lenticulaire 975 g)
   tt100d: wheel({ id: 'tt100d', kind: 'tt', grams: 1790, cdaDelta: -0.0125, rimDepth: 100, rearDisc: true, innerWidth: 23 }),
 
+  // --- roues à 3 bâtons (avant et arrière) : très rigides, plus aéro qu'une jante haute à
+  // rayons, plus lourdes ; homologuées pour la course en ligne (type Corima / HED trois bâtons :
+  // ~870 g l'avant, ~1 000 g l'arrière, bâtons de 60 mm)
+  tri3: wheel({ id: 'tri3', kind: 'road', grams: 1870, cdaDelta: -0.0088, rimDepth: 60, triSpoke: true, innerWidth: 19 }),
+
   // --- gravel : jantes larges pour pneus de 40 mm
   // aéro gravel très large (Zipp 303 XPLR SW : 1 496 g, 54 mm, 32 mm int.)
   g54: wheel({ id: 'g54', kind: 'gravel', grams: 1496, cdaDelta: -0.0052, rimDepth: 54, innerWidth: 32 }),
@@ -118,7 +125,7 @@ export const WHEELS: Record<WheelId, Wheelset> = {
 export const WHEEL_ORDER: WheelId[] = [
   'alu', 'alu30', 'c30', 'c40', 'c45', 'c50', 'c55', 'c88',
   'clim45', 'pro55', 'saw58', 'mono60', 'pro65', 'arc62',
-  'tt80d', 'tt100d', 'g25', 'g30', 'g54',
+  'tri3', 'tt80d', 'tt100d', 'g25', 'g30', 'g54',
 ];
 
 /** Les roues sont-elles montables sur ce cadre ? */

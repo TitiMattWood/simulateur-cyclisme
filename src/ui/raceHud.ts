@@ -42,7 +42,8 @@ export class RaceHud {
       </div>
       <div class="hud-box board" data-q="board"></div>
       <div class="sign-box" data-q="sign"></div>
-      <div class="race-toast" data-q="toast"></div>`;
+      <div class="race-toast" data-q="toast"></div>
+      <div class="tt-countdown" data-q="count" hidden></div>`;
     parent.appendChild(this.el);
     const q = (k: string) => this.el.querySelector(`[data-q="${k}"]`) as HTMLElement;
     this.draftBar = q('dbar');
@@ -50,9 +51,25 @@ export class RaceHud {
     this.board = q('board');
     this.toast = q('toast');
     this.signBox = q('sign');
+    this.countEl = q('count');
   }
 
   private signBox: HTMLElement;
+  private countEl: HTMLElement;
+
+  /** Décompte du départ en CLM : secondes restantes, puis « Partez ! » ; null = top (efface après). */
+  setCountdown(sec: number | null): void {
+    if (sec === null) {
+      this.countEl.hidden = false;
+      this.countEl.classList.add('go');
+      this.countEl.textContent = t('race.go');
+      window.setTimeout(() => { this.countEl.hidden = true; this.countEl.classList.remove('go'); }, 900);
+      return;
+    }
+    this.countEl.hidden = false;
+    this.countEl.classList.remove('go');
+    this.countEl.textContent = String(Math.ceil(sec));
+  }
 
   /** Affiche une annonce quelques secondes. */
   announce(e: PelotonEvent): void {

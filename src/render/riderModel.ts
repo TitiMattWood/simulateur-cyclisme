@@ -845,6 +845,28 @@ function mergeStatic(group: THREE.Object3D, keepApart: Set<THREE.Object3D>): voi
   }
 }
 
+/**
+ * Trois bâtons profilés d'une roue « trois bâtons » (plan XY, axe de roue selon z) : chaque pale
+ * part du moyeu (large) et s'affine jusqu'à la jante.
+ */
+export function triSpokeBlades(rimIn: number, mat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  const shape = new THREE.Shape([
+    new THREE.Vector2(0.02, -0.03), new THREE.Vector2(rimIn + 0.004, -0.019),
+    new THREE.Vector2(rimIn + 0.004, 0.019), new THREE.Vector2(0.02, 0.03),
+  ]);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.008, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.005, bevelOffset: -0.005, bevelSegments: 3,
+  });
+  geo.translate(0, 0, -0.004);
+  for (let k = 0; k < 3; k++) {
+    const blade = new THREE.Mesh(geo, mat);
+    blade.rotation.z = Math.PI / 2 + (k * Math.PI * 2) / 3;
+    g.add(blade);
+  }
+  return g;
+}
+
 // ---------------------------------------------------------------------------
 // Selle et cintre relevés sur la photo de profil du vélo de route (en mètres) :
 // selle par rapport à son point de serrage, cintre et cocotte par rapport au haut du cintre.
@@ -1078,7 +1100,7 @@ export class RiderModel {
    * opts.standing : cycliste seul, debout à gauche du vélo (côté opposé à la transmission), la main
    * gauche posée sur la selle ; holdZ = écart (m) entre le cycliste et l'axe du vélo.
    */
-  constructor(look: RiderLook, opts: { trainer?: boolean; bikeOnly?: boolean; standing?: { holdZ: number } } = {}) {
+  constructor(look: RiderLook, opts: { trainer?: boolean; bikeOnly?: boolean; standing?: { holdZ: number }; noBike?: boolean } = {}) {
     // Le vélo est toujours modélisé en style arrondi ; le cycliste suit le style choisi.
     const facetRider = look.style === 'facet';
     const useUnits = (facet: boolean) => {
@@ -1218,6 +1240,12 @@ export class RiderModel {
       own.push(skin);
       const fork = look.forkColor && look.finish !== 'photo' ? (look.finish === 'matte' ? lam(look.forkColor) : shiny(look.forkColor, 80, '#777777')) : null;
       buildOutlineFrame(bike, ol, P, R, skin, fork, mFrame, headBot);
+      // Douille/pivot plein : le bord extrudé du triangle avant est trop fin pour combler
+      // l'espace entre le té de fourche et la potence ; on ajoute une vraie douille, dans le
+      // prolongement du cache-entretoises (même matière mFrame).
+      const ht = new THREE.Mesh(D > 2 ? AIRFOIL : HEAD_TUBE, mFrame);
+      place(ht, headBot.clone().add(V(0.004, -0.012)), headTop.clone().add(V(-0.004, 0.012)), T * (D > 2 ? 1.5 : 1.6), D > 2 ? 1.9 : 1);
+      bike.add(ht);
     }
     else {
     // triangle avant
@@ -1631,7 +1659,8 @@ export class RiderModel {
         }
       }
       // rayons (lignes fines) : alternés gauche/droite (aucun sur une roue pleine)
-      const nSpokes = disc ? 0 : alloy ? 28 : 24;
+      if (wspec.triSpoke) w.add(triSpokeBlades(rimIn, mRim));
+      const nSpokes = disc || wspec.triSpoke ? 0 : alloy ? 28 : 24;
       const pts: number[] = [];
       for (let k = 0; k < nSpokes; k++) {
         const a = (k / nSpokes) * Math.PI * 2;
@@ -1759,7 +1788,8 @@ export class RiderModel {
     if (look.bottles >= 1) bottleOn(bb, headBot, 0.36, true);
     if (look.bottles >= 2) bottleOn(bb, seatTop, 0.42, false);
 
-    this.body.add(bike);
+    // noBike : on garde le cycliste seul (assistant qui tient un vélo tiers), sans son propre vélo
+    if (!opts.noBike) this.body.add(bike);
 
     // ----- Home trainer « direct drive » (roue arrière remplacée par le trainer)
     if (opts.trainer) {

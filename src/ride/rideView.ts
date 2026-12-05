@@ -16,6 +16,10 @@ import { aiLook } from './ai/looks';
 import { teamById } from '../data/teams';
 import { Peloton, type RankEntry, type PelotonEnv } from './ai/peloton';
 import { defaultSetup, WIND_SPEED, type RideSetup } from './setup';
+import type { RiderRecord } from './ai/roster';
+import { assembleStageScore, teamTimeOrder, type ScoringPoint, type StageScore } from './tour';
+import { sunPosition, skyLook, type SkyWeather } from '../world/daylight';
+import { fetchWeather, windVector } from '../geo/weather';
 import { RaceHud } from '../ui/raceHud';
 import { SignSprints, SPRINT_DISTANCE, SPRINT_XP } from './signSprint';
 import { lookFromProfile, type RiderLook } from '../render/look';
@@ -25,6 +29,8 @@ import type { Track } from '../geo/track';
 import { LocalProjection } from '../geo/projection';
 import { fetchRouteElevation } from '../geo/ign';
 import { WorldStreamer } from '../world/streamer';
+import { SimStreamer } from '../world/simStreamer';
+import type { WorldLike } from '../world/worldLike';
 import { RouteMesh } from '../world/routeMesh';
 import { RoadNetwork } from '../world/roads';
 import { Landmarks } from '../world/landmarks';
@@ -39,18 +45,33 @@ import type { Profile } from '../storage/store';
 import type { QualityPreset } from '../config';
 import { t, type I18nKey } from '../i18n';
 
+/** Tremplin de départ du CLM : hauteur de la plateforme (m) et longueur de la rampe de descente (m). */
+const RAMP_H = 1.3;
+const RAMP_L = 4.4;
+/** Écart latéral (m) entre l'assistant de départ et l'axe du vélo (comme au garage). */
+const HOLD_Z = 0.42;
+
 export type RideState = 'loading' | 'riding' | 'paused' | 'finished';
 
 export type RideSource =
-  | { kind: 'gpx'; route: Route }
+  | { kind: 'gpx'; route: Route; world: 'ign' | 'sim' }
   | { kind: 'open'; name: string; lat: number; lon: number };
 
 export interface RideCallbacks {
   onPauseMenu(): void;
-  /** ranking : classement final (course ou groupe), vide en sortie libre */
-  onFinish(summary: RideSummary, samples: Sample[], ranking: RankEntry[]): void;
+  /** ranking : classement final (course ou groupe), vide en sortie libre ;
+   *  stageScores : scores détaillés de l'étape (tour à étapes seulement) */
+  onFinish(summary: RideSummary, samples: Sample[], ranking: RankEntry[], stageScores?: StageScore[]): void;
   /** portrait (« photo de profil ») d'un coureur, rendu depuis son modèle 3D */
   portrait?(look: RiderLook): string;
+}
+
+/** Contexte « tour à étapes » : roster fixe (fatigue reportée) et points à enjeu de l'étape. */
+export interface RaceContext {
+  roster: RiderRecord[];
+  scoring: ScoringPoint[];
+  /** contre-la-montre par équipe (les équipes partent groupées, chrono au Nᵉ coureur) */
+  ttt?: boolean;
 }
 
 /** Tracé provisoire du trajet libre : le point de départ, le temps de charger les routes. */
@@ -85,7 +106,7 @@ export class RideView implements View {
   private path: OpenPath | null = null;
   private net: RoadNetwork;
   private index: RouteIndex | null = null;
-  private world!: WorldStreamer;
+  private world!: WorldLike;
   private routeMesh: RouteMesh | null = null;
   private landmarks: Landmarks;
   private rider: RiderModel;
@@ -95,8 +116,14 @@ export class RideView implements View {
   private hud: Hud | null = null;
   private sky: Sky;
   private sun: THREE.DirectionalLight;
+  private hemi!: THREE.HemisphereLight;
   /** direction du soleil (vers le soleil) */
   private sunDir = new THREE.Vector3(-0.45, 0.62, 0.35).normalize();
+  /** coordonnées de la sortie (pour l'heure solaire et la météo) */
+  private lat = 48.85;
+  private lon = 2.35;
+  private disposed = false;
+  private weatherAbort = new AbortController();
   /** halo léger en extérieur (reflets du soleil sur les jantes, ciel) */
   readonly bloom = { strength: 0.18, radius: 0.4, threshold: 1.6 };
   readonly exposure = 0.78;
@@ -125,8 +152,20 @@ export class RideView implements View {
   /** décalage latéral du joueur (placement automatique dans l'abri en groupe/course) */
   private playerLateral = 0;
   private finishTime: number | null = null;
+  /** contre-la-montre : secondes de décompte restantes sur la rampe (0 = parti) */
+  private startHold = 0;
+  /** tremplin de départ du CLM (null hors CLM) et distance de son sommet */
+  private startRamp: THREE.Group | null = null;
+  private rampBase = 0;
+  /** assistant qui tient le vélo sur la rampe (vrai cycliste debout) et l'avancement du lâcher (0→1) */
+  private holder: RiderModel | null = null;
+  private holderT = 0;
+  private holderBasePos = new THREE.Vector3();
+  private holderBaseRot = 0;
   /** distance d'arrivée d'une course en trajet libre */
   private raceFinish: number | null = null;
+  /** tour à étapes : passages aux points à enjeu (sprints intermédiaires, sommets), dans l'ordre */
+  private crossed: { kind: 'sprint' | 'kom'; dist: number; order: string[]; done: Set<string> }[] = [];
   /** sprints pancartes (sortie en groupe) */
   private sprints: SignSprints | null = null;
   private signModels = new Map<number, THREE.Group>();
@@ -151,6 +190,7 @@ export class RideView implements View {
     private readonly overlay: HTMLElement,
     private readonly cb: RideCallbacks,
     private readonly setup: RideSetup = defaultSetup(),
+    private readonly raceCtx?: RaceContext,
   ) {
     const s = this.scene;
     // Ciel physique (diffusion de Rayleigh/Mie) : bleu profond en haut, horizon laiteux, soleil.
@@ -172,7 +212,8 @@ export class RideView implements View {
     s.add(this.sky);
     s.fog = new THREE.Fog(this.horizon, q.nearRadius * 0.9, q.farRadius * 1.05);
     s.background = this.horizon;
-    s.add(new THREE.HemisphereLight('#bcd6ff', '#55613a', 0.85));
+    this.hemi = new THREE.HemisphereLight('#bcd6ff', '#55613a', 0.85);
+    s.add(this.hemi);
     // Soleil : il suit le cycliste pour que son ombre (et celle des IA) reste nette.
     this.sun = new THREE.DirectionalLight('#fff0d6', 2.4);
     if (q.rideShadows) {
@@ -217,26 +258,38 @@ export class RideView implements View {
    * Préparation : altitude IGN (parcours GPX), monuments, premières tuiles du monde et,
    * en trajet libre, la route la plus proche du point de départ.
    */
+  /** Monde entièrement simulé (parcours GPX hors des 2 cartes) : terrain et décor inventés. */
+  private get isSim(): boolean {
+    return this.source.kind === 'gpx' && this.source.world === 'sim';
+  }
+
   async prepare(onProgress: (step: I18nKey, p: number) => void): Promise<void> {
     if (this.route) {
-      onProgress('load.elevation', 0);
-      try {
-        const ele = await fetchRouteElevation(this.route, (p) => onProgress('load.elevation', p));
-        this.route.setElevation(ele, 'ign');
-      } catch {
-        // Hors connexion : on garde l'altitude du fichier GPX s'il en contient une.
+      // En monde simulé : pas de données IGN, on garde l'altitude du fichier GPX.
+      if (!this.isSim) {
+        onProgress('load.elevation', 0);
+        try {
+          const ele = await fetchRouteElevation(this.route, (p) => onProgress('load.elevation', p));
+          this.route.setElevation(ele, 'ign');
+        } catch {
+          // Hors connexion : on garde l'altitude du fichier GPX s'il en contient une.
+        }
       }
       this.index = new RouteIndex(this.route);
       this.routeMesh = new RouteMesh(this.route);
       this.scene.add(this.routeMesh.group);
     }
     onProgress('load.world', 0);
-    await this.landmarks.load().catch(() => undefined);
-    this.world = new WorldStreamer(this.track, this.index, this.q, {
-      onRoads: (roads) => this.net.ingest(roads),
-      onTileBuilt: (b) => this.matchSurfaces(b),
-      exclusions: this.landmarks.exclusions,
-    });
+    if (this.isSim) {
+      this.world = new SimStreamer(this.track, this.route, this.index, this.q);
+    } else {
+      await this.landmarks.load().catch(() => undefined);
+      this.world = new WorldStreamer(this.track, this.index, this.q, {
+        onRoads: (roads) => this.net.ingest(roads),
+        onTileBuilt: (b) => this.matchSurfaces(b),
+        exclusions: this.landmarks.exclusions,
+      });
+    }
     this.scene.add(this.world.group);
     const start = this.track.sampleAt(0);
     this.world.update(start.x, start.z, 0, true);
@@ -266,9 +319,51 @@ export class RideView implements View {
     this.routeMesh?.update(0);
     this.hud = new Hud(this.overlay, this.track, this.path ? { net: this.net, path: this.path } : null);
     this.setupWindAndAi();
+    this.initWeatherAndDaylight();
     window.addEventListener('keydown', this.keyDown);
     window.addEventListener('keyup', this.keyUp);
     this.state = 'riding';
+  }
+
+  /**
+   * Éclairage selon l'heure locale (jour/nuit) tout de suite, puis météo réelle du jour en tâche
+   * de fond : couverture nuageuse et pluie sur le ciel, et vent réel en course.
+   */
+  private initWeatherAndDaylight(): void {
+    this.lat = this.track.proj.lat0;
+    this.lon = this.track.proj.lon0;
+    this.applyDaylight({ cloud: 0, rain: false });
+    fetchWeather(this.lat, this.lon, this.weatherAbort.signal).then((w) => {
+      if (this.disposed || !w) return;
+      this.applyDaylight({ cloud: w.cloud, rain: w.rain });
+      // vent réel du jour en course (en balade, on garde le réglage manuel du vent)
+      if (this.setup.mode === 'race') {
+        const v = windVector(w.windFrom, w.windSpeed);
+        this.wind.x = v.x;
+        this.wind.z = v.z;
+      }
+    }).catch(() => undefined);
+  }
+
+  /** Applique l'heure solaire + la météo au soleil, à l'ambiance, au ciel et au brouillard. */
+  private applyDaylight(w: SkyWeather): void {
+    const look = skyLook(sunPosition(new Date(), this.lat, this.lon), w);
+    this.sunDir.set(look.sunDir[0], look.sunDir[1], look.sunDir[2]);
+    const su = this.sky.material.uniforms;
+    su.sunPosition.value.copy(this.sunDir);
+    su.turbidity.value = look.turbidity;
+    su.rayleigh.value = look.rayleigh;
+    su.mieCoefficient.value = look.mie;
+    this.sun.color.set(look.sunColor);
+    this.sun.intensity = look.sunIntensity;
+    this.hemi.color.set(look.hemiSky);
+    this.hemi.groundColor.set(look.hemiGround);
+    this.hemi.intensity = look.hemiIntensity;
+    // éclairage d'ambiance par image (sol, herbe, décor) : fort le jour, très faible la nuit
+    this.scene.environmentIntensity = 0.45 * (0.1 + 0.9 * look.daylight);
+    this.horizon.set(look.horizon);
+    if (this.scene.fog) (this.scene.fog as THREE.Fog).color.copy(this.horizon);
+    this.scene.background = this.horizon;
   }
 
   /**
@@ -285,7 +380,11 @@ export class RideView implements View {
     if (su.mode === 'free') return;
     if (su.mode === 'race') this.raceFinish = this.track.open ? this.dist + su.raceKm * 1000 : this.track.length;
     const p = this.profile;
-    this.peloton = new Peloton(su, p.ftp, p.appearance.style, this.dist, Math.floor(Math.random() * 1e6), { playerTeam: p.teamId });
+    this.peloton = new Peloton(su, p.ftp, p.appearance.style, this.dist, Math.floor(Math.random() * 1e6), { playerTeam: p.teamId, roster: this.raceCtx?.roster, ttt: this.raceCtx?.ttt });
+    // contre-la-montre : décompte sur la rampe de départ avant le « top »
+    if (this.peloton.tt) { this.startHold = 5; this.buildStartRamp(); }
+    // tour à étapes : points à enjeu (distance le long du tracé, départ à 0)
+    this.crossed = (this.raceCtx?.scoring ?? []).map((sp) => ({ kind: sp.kind, dist: sp.dist, order: [], done: new Set<string>() }));
     for (const r of this.peloton.riders) {
       const m = new RiderModel(r.look);
       m.setBlobShadow(!this.q.rideShadows);
@@ -413,6 +512,42 @@ export class RideView implements View {
     };
   }
 
+  /** Tour à étapes : enregistre l'ordre de passage aux sprints intermédiaires et aux sommets. */
+  private trackCrossings(): void {
+    if (!this.crossed.length || !this.peloton) return;
+    for (const c of this.crossed) {
+      const newly: { id: string; d: number }[] = [];
+      if (this.dist >= c.dist && !c.done.has('player')) newly.push({ id: 'player', d: this.dist });
+      for (const r of this.peloton.riders) {
+        const id = r.record?.id;
+        if (id && r.dist >= c.dist && !c.done.has(id)) newly.push({ id, d: r.dist });
+      }
+      if (!newly.length) continue;
+      newly.sort((a, b) => b.d - a.d); // le plus avancé passe en premier
+      for (const n of newly) { c.done.add(n.id); c.order.push(n.id); }
+    }
+  }
+
+  /** Tour à étapes : scores de l'étape (chrono, points sprint et montagne) pour chaque coureur. */
+  private stageScores(): StageScore[] | undefined {
+    if (!this.raceCtx || !this.peloton) return undefined;
+    const fin = this.raceFinish ?? this.track.length;
+    const vEst = 11; // m/s : estime le chrono d'un coureur pas encore arrivé quand l'étape se clôt
+    const est = (dist: number): number | null =>
+      this.finishTime === null ? null : this.finishTime + Math.max(0, fin - dist) / vEst;
+    let order: { id: string; time: number | null }[] = [{ id: 'player', time: this.finishTime }];
+    for (const r of this.peloton.riders) {
+      if (r.record?.id) order.push({ id: r.record.id, time: r.finishTime ?? est(r.dist) });
+    }
+    // contre-la-montre par équipe : chacun hérite du chrono du Nᵉ coureur de son équipe
+    if (this.raceCtx?.ttt) {
+      const teamOf = new Map<string, string>([['player', this.profile.teamId]]);
+      for (const r of this.peloton.riders) if (r.record?.id) teamOf.set(r.record.id, r.record.teamId);
+      order = teamTimeOrder(order, (id) => teamOf.get(id) ?? id);
+    }
+    return assembleStageScore(order, this.crossed.map((c) => ({ kind: c.kind, order: c.order })));
+  }
+
   /** Classement en direct (vide en sortie libre). */
   private ranking(): RankEntry[] {
     if (!this.peloton) return [];
@@ -461,7 +596,7 @@ export class RideView implements View {
     const summary = this.recorder.summarize(this.track.name, this.profile.ftp);
     summary.xp += this.bonusXp;
     summary.sprintWins = this.sprintWins;
-    this.cb.onFinish(summary, this.recorder.samples, this.ranking());
+    this.cb.onFinish(summary, this.recorder.samples, this.ranking(), this.stageScores());
   }
 
   /** Trajet libre : direction au prochain carrefour (−1 gauche, +1 droite). */
@@ -530,6 +665,121 @@ export class RideView implements View {
 
   private placeRider(d: number): void {
     this.placeModel(this.rider, d, this.playerLateral);
+    const lift = this.rampLift(d);
+    if (lift > 0) this.rider.root.position.y += lift;
+  }
+
+  /** Surélévation du coureur sur le tremplin de départ : plateforme puis descente de la rampe. */
+  private rampLift(d: number): number {
+    if (!this.startRamp) return 0;
+    const s = d - this.rampBase;
+    if (s <= 0) return RAMP_H;
+    if (s >= RAMP_L) return 0;
+    return RAMP_H * (1 - s / RAMP_L);
+  }
+
+  /** Construit le tremplin de départ du CLM (plateforme + rampe + portique) à la position du coureur. */
+  private buildStartRamp(): void {
+    this.rampBase = this.dist;
+    const s = this.track.sampleAt(this.rampBase);
+    const width = this.path ? this.path.edgeAt(this.rampBase).width : 6;
+    const off = Math.max(0, Math.min(1.3, width / 2 - 0.7));
+    const g = new THREE.Group();
+    g.position.set(s.x - s.dirZ * off, s.ele, s.z + s.dirX * off);
+    g.rotation.y = Math.atan2(-s.dirZ, s.dirX);
+    const box = (w: number, h: number, dp: number, color: number, rough = 0.85) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, dp), new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: 0.1 }));
+      m.castShadow = m.receiveShadow = true;
+      return m;
+    };
+    const DARK = 0x1b2026, DECK = 0x2f3843, ACCENT = 0xe4572e;
+    // plateforme (le coureur attend au bord avant, x≈0)
+    const deck = box(3.0, 0.22, 2.4, DECK); deck.position.set(-1.0, RAMP_H - 0.11, 0); g.add(deck);
+    // rampe de descente vers l'avant
+    const len = Math.hypot(RAMP_L, RAMP_H);
+    const ramp = box(len, 0.16, 2.2, DECK); ramp.position.set(RAMP_L / 2, RAMP_H / 2, 0); ramp.rotation.z = Math.atan2(-RAMP_H, RAMP_L); g.add(ramp);
+    // bord antidérapant de la rampe
+    const edge = box(len, 0.05, 2.2, ACCENT); edge.position.set(RAMP_L / 2, RAMP_H / 2 + 0.1, 0); edge.rotation.z = ramp.rotation.z; g.add(edge);
+    // pieds sous la plateforme
+    for (const px of [-2.3, 0.2]) for (const pz of [-1.0, 1.0]) {
+      const leg = box(0.14, RAMP_H, 0.14, DARK); leg.position.set(px, RAMP_H / 2, pz); g.add(leg);
+    }
+    // garde-corps latéraux + panneau arrière (la « maison » de départ)
+    for (const pz of [-1.15, 1.15]) {
+      const rail = box(3.0, 0.5, 0.08, DARK); rail.position.set(-1.0, RAMP_H + 0.5, pz); g.add(rail);
+    }
+    const wall = box(0.1, 1.0, 2.4, DARK); wall.position.set(-2.45, RAMP_H + 0.5, 0); g.add(wall);
+    // portique de départ + banderole
+    for (const pz of [-1.3, 1.3]) {
+      const post = box(0.16, 2.8, 0.16, DARK); post.position.set(-0.2, RAMP_H + 1.4, pz); g.add(post);
+    }
+    const bar = box(0.2, 0.2, 3.0, DARK); bar.position.set(-0.2, RAMP_H + 2.8, 0); g.add(bar);
+    const banner = box(0.08, 0.6, 2.9, ACCENT, 0.6); banner.position.set(-0.2, RAMP_H + 2.45, 0); g.add(banner);
+    // ligne de départ au sol, au pied de la rampe
+    const line = box(0.4, 0.02, 2.2, 0xf2f2f2); line.position.set(RAMP_L, 0.02, 0); g.add(line);
+    this.scene.add(g);
+    this.startRamp = g;
+    // assistant qui tient le vélo, debout sur la plateforme à côté du coureur
+    this.buildHolder();
+  }
+
+  /** Assistant de départ : un vrai cycliste debout (même modèle/qualité), main posée sur la selle. */
+  private buildHolder(): void {
+    const { look } = aiLook(((this.rampBase * 7) | 0) + 11, this.profile.appearance.style);
+    look.frame = this.profile.frame; // même géométrie que le vélo du joueur → la main tombe sur la selle
+    const holder = new RiderModel(look, { standing: { holdZ: HOLD_Z }, noBike: true });
+    holder.setBlobShadow(!this.q.rideShadows);
+    this.scene.add(holder.root);
+    this.holder = holder;
+    this.holderT = 0;
+    // repère figé de la plateforme (le coureur s'en ira, l'assistant reste sur la rampe)
+    const sm = this.track.sampleAt(this.rampBase);
+    const width = this.path ? this.path.edgeAt(this.rampBase).width : 6;
+    const off = Math.max(0, Math.min(1.3, width / 2 - 0.7));
+    this.holderBasePos.set(sm.x - sm.dirZ * off, sm.ele + 0.08 + RAMP_H, sm.z + sm.dirX * off);
+    this.holderBaseRot = Math.atan2(-sm.dirZ, sm.dirX);
+    this.placeHolder();
+  }
+
+  /** Place l'assistant à côté du vélo (sur la plateforme) ; au top, il lâche et fait un pas de côté. */
+  private placeHolder(): void {
+    if (!this.holder) return;
+    const rot = this.holderBaseRot;
+    const lx = Math.sin(rot), lz = Math.cos(rot); // direction « côté » (local +z), comme le garage
+    const fx = Math.cos(rot), fz = -Math.sin(rot); // direction « avant » (local +x)
+    const away = 0.55 * this.holderT, back = 0.6 * this.holderT;
+    this.holder.root.position.set(
+      this.holderBasePos.x - (HOLD_Z + away) * lx - back * fx,
+      this.holderBasePos.y,
+      this.holderBasePos.z - (HOLD_Z + away) * lz - back * fz,
+    );
+    this.holder.root.rotation.y = rot + 0.4 * this.holderT;
+  }
+
+  /** Anime l'assistant : il tient le vélo pendant le décompte, puis s'écarte au top. */
+  private updateHolder(dt: number): void {
+    if (!this.holder) return;
+    if (this.startHold <= 0) this.holderT = Math.min(1, this.holderT + dt / 0.6);
+    this.placeHolder();
+    if (this.dist - this.rampBase > RAMP_L + 4) this.holder.root.visible = false;
+  }
+
+  /** Retire le tremplin de la scène et libère ses ressources. */
+  private disposeRamp(): void {
+    if (!this.startRamp) return;
+    this.scene.remove(this.startRamp);
+    this.startRamp.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.geometry.dispose();
+        (o.material as THREE.Material).dispose();
+      }
+    });
+    this.startRamp = null;
+    if (this.holder) {
+      this.scene.remove(this.holder.root);
+      this.holder.dispose();
+      this.holder = null;
+    }
   }
 
   /**
@@ -577,7 +827,13 @@ export class RideView implements View {
       // en démo, la cadence découle de la vitesse et du rapport engagé (roue libre si 0 W)
       this.live.cadence = this.live.power > 0 ? Math.min(140, cadenceFor(this.dyn.v, this.gears.development)) : 0;
     }
-    const moving = this.state === 'riding';
+    if (this.state === 'riding' && this.startHold > 0) {
+      this.startHold = Math.max(0, this.startHold - dt);
+      this.raceHud?.setCountdown(this.startHold > 0 ? this.startHold : null);
+    }
+    if (this.startRamp) this.updateHolder(dt);
+    // sur la rampe de départ (CLM) : le joueur et le peloton restent figés jusqu'au top
+    const moving = this.state === 'riding' && this.startHold <= 0;
     const s = this.track.sampleAt(this.dist, this.sample);
     if (moving) {
       const wd = this.windAt(s.dirX, s.dirZ);
@@ -609,6 +865,7 @@ export class RideView implements View {
         this.playerDraft = this.peloton.playerDraft;
         for (const e of this.peloton.takeEvents()) this.raceHud?.announce(e);
         this.updateSprints(dt);
+        this.trackCrossings();
       } else {
         this.playerDraft = 1;
       }
@@ -755,10 +1012,13 @@ export class RideView implements View {
       dist: this.dist,
       groundAt: (x: number, z: number) => this.world?.groundAt(x, z) ?? null,
       blocked: (a: THREE.Vector3, b: THREE.Vector3) => this.world?.blocked(a, b) ?? false,
+      faceCam: this.startHold > 0,
     };
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.weatherAbort.abort();
     window.removeEventListener('keydown', this.keyDown);
     window.removeEventListener('keyup', this.keyUp);
     this.hud?.dispose();
@@ -766,6 +1026,7 @@ export class RideView implements View {
     this.routeMesh?.dispose();
     this.landmarks.dispose();
     this.rider.dispose();
+    this.disposeRamp();
     this.raceHud?.dispose();
     for (const m of [...this.aiModels, ...this.aiLow, ...this.preview.map((p) => p.model)]) m.dispose();
   }

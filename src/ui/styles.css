@@ -60,13 +60,12 @@ button.big { width: 100%; padding: 14px; font-size: 1.1rem; margin-top: 8px; }
 .tab-body h3 { margin: 18px 0 8px; font-size: .95rem; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
 .credits { position: absolute; left: 16px; bottom: 10px; right: 470px; font-size: .7rem; color: rgba(255,255,255,.55); }
 
-.france { width: 100%; height: auto; max-height: 300px; display: block; margin: 4px auto 0; }
-.france path { fill: #2a313a; stroke: #14181d; stroke-width: 1; }
-.france path.hot { fill: #3a4a3a; }
-.france .marker { cursor: pointer; }
-.france .marker circle { fill: rgba(228, 87, 46, .35); stroke: #e4572e; stroke-width: 2; }
-.france .marker .dot { fill: #fff; stroke: none; }
-.france .marker.sel circle { fill: rgba(246, 174, 45, .55); stroke: #f6ae2d; }
+/* Balade : sélecteur de carte, sous-choix solo/groupe, bouton de génération */
+.region-tiles { margin-top: 4px; }
+.seg.two { display: grid; grid-template-columns: 1fr 1fr; }
+.balade-start { margin-top: 8px; }
+.primary.wide { width: 100%; margin-top: 10px; }
+.primary.wide:disabled { opacity: .5; cursor: default; }
 
 .routes { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .starts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
@@ -293,6 +292,11 @@ button.go:disabled { background: #3a4048; box-shadow: none; }
   background: rgba(228,87,46,.92); color: #fff; font-weight: 800; font-style: italic; text-transform: uppercase; letter-spacing: .02em;
   opacity: 0; transition: opacity .3s, transform .3s; box-shadow: 0 8px 22px rgba(0,0,0,.35); }
 .race-toast.show { opacity: 1; transform: translate(-50%, 0); }
+.tt-countdown { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%);
+  font-size: 140px; font-weight: 900; font-style: italic; color: #fff; line-height: 1;
+  text-shadow: 0 6px 30px rgba(0,0,0,.6); animation: ttpulse .9s ease-out; }
+.tt-countdown.go { color: #4ade80; font-size: 96px; }
+@keyframes ttpulse { from { opacity: 0; transform: translate(-50%, -50%) scale(1.6); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
 .podium { margin: 10px 0; padding: 0; list-style: none; display: grid; gap: 4px; }
 .podium li { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; background: #20262d; }
 .podium li > span { margin-left: auto; }
@@ -334,3 +338,24 @@ button.go:disabled { background: #3a4048; box-shadow: none; }
 .wheel-info li { margin: 2px 0; }
 .wheel-info li.pos { color: #4ade80; }
 .wheel-info li.neg { color: #fbbf24; }
+
+/* Garage avant la course : profil de l'étape, cartes de matériel avec l'écart de temps */
+.garage h3 { margin: 0 0 6px; }
+.garage h4 { margin: 14px 0 6px; font-size: .9rem; opacity: .85; }
+.garage .g-stage { margin: 0 0 6px; }
+.garage .g-profile { width: 100%; height: 70px; display: block; margin: 4px 0; }
+.garage .g-profile polygon { fill: rgba(255,140,40,.25); }
+.garage .g-profile polyline { fill: none; stroke: #ff8c28; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.garage .g-advice { margin: 6px 0; font-size: .9rem; }
+.garage .g-sum { margin: 4px 0; font-weight: 600; }
+.garage .g-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 6px; }
+.garage .g-card { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 7px 8px; text-align: left;
+  border: 1px solid rgba(255,255,255,.12); border-radius: 8px; background: rgba(255,255,255,.04); color: inherit; cursor: pointer; font-size: .78rem; }
+.garage .g-card b { font-size: .8rem; line-height: 1.15; }
+.garage .g-card small { opacity: .7; }
+.garage .g-card.sel { border-color: #ff8c28; background: rgba(255,140,40,.14); }
+.garage .g-card:disabled { opacity: .4; cursor: not-allowed; }
+.garage .g-card .pos { color: #4ade80; font-weight: 700; }
+.garage .g-card .neg { color: #f87171; font-weight: 700; }
+.garage .g-best { margin: 12px 0 6px; font-size: .85rem; display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.garage .g-actions { display: flex; justify-content: space-between; gap: 8px; margin-top: 10px; }

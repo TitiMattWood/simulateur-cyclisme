@@ -5,14 +5,14 @@ import { Route, processProfile, RouteIndex } from '../src/geo/route';
 
 describe('GPX et parcours', () => {
   it('lit un GPX de démonstration', () => {
-    const gpx = parseGpx(readFileSync('public/routes/alpe-huez.gpx', 'utf8'));
+    const gpx = parseGpx(readFileSync('public/routes/tarentaise.gpx', 'utf8'));
     expect(gpx.points.length).toBeGreaterThan(100);
     const r = Route.fromPoints(gpx.name, gpx.points);
-    expect(r.length).toBeGreaterThan(13300);
-    expect(r.length).toBeLessThan(14500);
-    // D+ de l'Alpe d'Huez d'après l'altitude du GPX : environ 1 000 à 1 150 m
-    expect(r.totalAscent).toBeGreaterThan(950);
-    expect(r.totalAscent).toBeLessThan(1200);
+    // Vallée de la Tarentaise puis montée vers la Vanoise : ~49 km, ~1400 m D+
+    expect(r.length).toBeGreaterThan(48000);
+    expect(r.length).toBeLessThan(51000);
+    expect(r.totalAscent).toBeGreaterThan(1200);
+    expect(r.totalAscent).toBeLessThan(1700);
   });
 
   it('lit les attributs dans le désordre et les itinéraires <rtept>', () => {
