@@ -292,6 +292,11 @@ button.go:disabled { background: #3a4048; box-shadow: none; }
   background: rgba(228,87,46,.92); color: #fff; font-weight: 800; font-style: italic; text-transform: uppercase; letter-spacing: .02em;
   opacity: 0; transition: opacity .3s, transform .3s; box-shadow: 0 8px 22px rgba(0,0,0,.35); }
 .race-toast.show { opacity: 1; transform: translate(-50%, 0); }
+.tt-countdown { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%);
+  font-size: 140px; font-weight: 900; font-style: italic; color: #fff; line-height: 1;
+  text-shadow: 0 6px 30px rgba(0,0,0,.6); animation: ttpulse .9s ease-out; }
+.tt-countdown.go { color: #4ade80; font-size: 96px; }
+@keyframes ttpulse { from { opacity: 0; transform: translate(-50%, -50%) scale(1.6); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
 .podium { margin: 10px 0; padding: 0; list-style: none; display: grid; gap: 4px; }
 .podium li { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; background: #20262d; }
 .podium li > span { margin-left: auto; }

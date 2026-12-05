@@ -276,6 +276,35 @@ export function crossingPoints(order: string[], kind: 'sprint' | 'kom'): Map<str
 }
 
 /** Assemble le score d'une étape : chrono + points d'arrivée, plus les points pris en route. */
+/**
+ * Contre-la-montre par équipe : le chrono d'une équipe est celui de son Nᵉ coureur à passer
+ * la ligne (règle UCI : le 4ᵉ), et chaque coureur de l'équipe est crédité de ce temps — sauf
+ * s'il a franchi la ligne après (lâché en route, il garde son temps réel).
+ */
+export function teamTimeOrder(
+  finishOrder: { id: string; time: number | null }[],
+  teamOf: (id: string) => string,
+  nth = 4,
+): { id: string; time: number | null }[] {
+  const byTeam = new Map<string, number[]>();
+  for (const o of finishOrder) {
+    if (o.time === null) continue;
+    const arr = byTeam.get(teamOf(o.id)) ?? [];
+    arr.push(o.time);
+    byTeam.set(teamOf(o.id), arr);
+  }
+  const teamTime = new Map<string, number>();
+  for (const [tm, times] of byTeam) {
+    times.sort((a, b) => a - b);
+    teamTime.set(tm, times[Math.min(nth, times.length) - 1]);
+  }
+  return finishOrder.map((o) => {
+    if (o.time === null) return o;
+    const tt = teamTime.get(teamOf(o.id));
+    return { id: o.id, time: tt === undefined ? o.time : Math.max(o.time, tt) };
+  });
+}
+
 export function assembleStageScore(
   finishOrder: { id: string; time: number | null }[],
   crossings: { kind: 'sprint' | 'kom'; order: string[] }[],

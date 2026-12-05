@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   timeClassification, pointsClassification, komClassification, youngClassification,
   jerseys, pointsFor, FINISH_POINTS, KOM_POINTS, stageFatigue, applyStageFatigue,
-  tourStages, buildTour, finishScores, buildScoringPoints, assembleStageScore,
+  tourStages, buildTour, finishScores, buildScoringPoints, assembleStageScore, teamTimeOrder,
   type Contender, type StageScore,
 } from '../src/ride/tour';
 import type { RiderRecord } from '../src/ride/ai/roster';
@@ -159,5 +159,34 @@ describe('points à enjeu et assemblage du score d\'étape', () => {
     expect(by.a.komPts).toBe(10);
     expect(by.c.komPts).toBe(8);
     expect(by.b.komPts).toBe(0);
+  });
+});
+
+describe('contre-la-montre par équipe (teamTimeOrder)', () => {
+  const team: Record<string, string> = { a1: 'A', a2: 'A', a3: 'A', a4: 'A', a5: 'A', b1: 'B', b2: 'B' };
+  const of = (id: string) => team[id] ?? id;
+
+  it('crédite tout le monde du temps du 4e coureur de son équipe', () => {
+    const order = [
+      { id: 'a1', time: 600 }, { id: 'a2', time: 605 }, { id: 'a3', time: 610 },
+      { id: 'a4', time: 620 }, { id: 'a5', time: 640 },
+    ];
+    const out = new Map(teamTimeOrder(order, of, 4).map((o) => [o.id, o.time]));
+    // les 4 premiers prennent le temps du 4e (620)
+    expect(out.get('a1')).toBe(620);
+    expect(out.get('a3')).toBe(620);
+    expect(out.get('a4')).toBe(620);
+    // le 5e, lâché après, garde son temps réel
+    expect(out.get('a5')).toBe(640);
+  });
+
+  it('équipe incomplète : chrono au dernier coureur ; DNF inchangé', () => {
+    const order = [
+      { id: 'b1', time: 700 }, { id: 'b2', time: 720 }, { id: 'a1', time: null },
+    ];
+    const out = new Map(teamTimeOrder(order, of, 4).map((o) => [o.id, o.time]));
+    expect(out.get('b1')).toBe(720); // seulement 2 coureurs → temps du dernier
+    expect(out.get('b2')).toBe(720);
+    expect(out.get('a1')).toBeNull();
   });
 });

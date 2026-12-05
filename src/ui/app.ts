@@ -402,7 +402,7 @@ export class App {
       <h3>${t('tour.where')}</h3>
       ${regionTiles}
       <div class="pf-body">
-        <label>${t('tour.maxKm')}<select id="tour-km">${opt([15, 25, 40, 60] as const, su.raceKm as 25, (v) => `${v} km`)}</select></label>
+        <label>${t('tour.maxKm')}<select id="tour-km">${opt([15, 25, 40, 60, 80, 100] as const, su.raceKm as 25, (v) => `${v} km`)}</select></label>
         <p class="hint">${t('tour.plan')}</p>
         <button class="primary wide" id="tour-start" ${su.baladeRegion && !this.generating ? '' : 'disabled'}>${this.generating ? t('tour.preparing') : t('tour.start')}</button>
       </div>`;
@@ -1296,7 +1296,7 @@ export class App {
     const overlay = $(this.ui, '#ride-overlay');
     // tour à étapes : on injecte le roster fixe (fatigue reportée) et les points à enjeu de l'étape
     const raceCtx: RaceContext | undefined = this.tour && this.tourStage
-      ? { roster: this.tourRoster, scoring: this.tourStage.scoring }
+      ? { roster: this.tourRoster, scoring: this.tourStage.scoring, ttt: this.tourStage.stage.kind === 'ttt' }
       : undefined;
     const ride = new RideView(source, this.profile, this.devices, QUALITY[this.profile.quality], overlay, {
       onPauseMenu: () => this.showPause(),

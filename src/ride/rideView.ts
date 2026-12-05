@@ -17,7 +17,7 @@ import { teamById } from '../data/teams';
 import { Peloton, type RankEntry, type PelotonEnv } from './ai/peloton';
 import { defaultSetup, WIND_SPEED, type RideSetup } from './setup';
 import type { RiderRecord } from './ai/roster';
-import { assembleStageScore, type ScoringPoint, type StageScore } from './tour';
+import { assembleStageScore, teamTimeOrder, type ScoringPoint, type StageScore } from './tour';
 import { sunPosition, skyLook, type SkyWeather } from '../world/daylight';
 import { fetchWeather, windVector } from '../geo/weather';
 import { RaceHud } from '../ui/raceHud';
@@ -64,6 +64,8 @@ export interface RideCallbacks {
 export interface RaceContext {
   roster: RiderRecord[];
   scoring: ScoringPoint[];
+  /** contre-la-montre par équipe (les équipes partent groupées, chrono au Nᵉ coureur) */
+  ttt?: boolean;
 }
 
 /** Tracé provisoire du trajet libre : le point de départ, le temps de charger les routes. */
@@ -144,6 +146,8 @@ export class RideView implements View {
   /** décalage latéral du joueur (placement automatique dans l'abri en groupe/course) */
   private playerLateral = 0;
   private finishTime: number | null = null;
+  /** contre-la-montre : secondes de décompte restantes sur la rampe (0 = parti) */
+  private startHold = 0;
   /** distance d'arrivée d'une course en trajet libre */
   private raceFinish: number | null = null;
   /** tour à étapes : passages aux points à enjeu (sprints intermédiaires, sommets), dans l'ordre */
@@ -362,7 +366,9 @@ export class RideView implements View {
     if (su.mode === 'free') return;
     if (su.mode === 'race') this.raceFinish = this.track.open ? this.dist + su.raceKm * 1000 : this.track.length;
     const p = this.profile;
-    this.peloton = new Peloton(su, p.ftp, p.appearance.style, this.dist, Math.floor(Math.random() * 1e6), { playerTeam: p.teamId, roster: this.raceCtx?.roster });
+    this.peloton = new Peloton(su, p.ftp, p.appearance.style, this.dist, Math.floor(Math.random() * 1e6), { playerTeam: p.teamId, roster: this.raceCtx?.roster, ttt: this.raceCtx?.ttt });
+    // contre-la-montre : décompte sur la rampe de départ avant le « top »
+    if (this.peloton.tt) this.startHold = 5;
     // tour à étapes : points à enjeu (distance le long du tracé, départ à 0)
     this.crossed = (this.raceCtx?.scoring ?? []).map((sp) => ({ kind: sp.kind, dist: sp.dist, order: [], done: new Set<string>() }));
     for (const r of this.peloton.riders) {
@@ -515,9 +521,15 @@ export class RideView implements View {
     const vEst = 11; // m/s : estime le chrono d'un coureur pas encore arrivé quand l'étape se clôt
     const est = (dist: number): number | null =>
       this.finishTime === null ? null : this.finishTime + Math.max(0, fin - dist) / vEst;
-    const order: { id: string; time: number | null }[] = [{ id: 'player', time: this.finishTime }];
+    let order: { id: string; time: number | null }[] = [{ id: 'player', time: this.finishTime }];
     for (const r of this.peloton.riders) {
       if (r.record?.id) order.push({ id: r.record.id, time: r.finishTime ?? est(r.dist) });
+    }
+    // contre-la-montre par équipe : chacun hérite du chrono du Nᵉ coureur de son équipe
+    if (this.raceCtx?.ttt) {
+      const teamOf = new Map<string, string>([['player', this.profile.teamId]]);
+      for (const r of this.peloton.riders) if (r.record?.id) teamOf.set(r.record.id, r.record.teamId);
+      order = teamTimeOrder(order, (id) => teamOf.get(id) ?? id);
     }
     return assembleStageScore(order, this.crossed.map((c) => ({ kind: c.kind, order: c.order })));
   }
@@ -686,7 +698,12 @@ export class RideView implements View {
       // en démo, la cadence découle de la vitesse et du rapport engagé (roue libre si 0 W)
       this.live.cadence = this.live.power > 0 ? Math.min(140, cadenceFor(this.dyn.v, this.gears.development)) : 0;
     }
-    const moving = this.state === 'riding';
+    if (this.state === 'riding' && this.startHold > 0) {
+      this.startHold = Math.max(0, this.startHold - dt);
+      this.raceHud?.setCountdown(this.startHold > 0 ? this.startHold : null);
+    }
+    // sur la rampe de départ (CLM) : le joueur et le peloton restent figés jusqu'au top
+    const moving = this.state === 'riding' && this.startHold <= 0;
     const s = this.track.sampleAt(this.dist, this.sample);
     if (moving) {
       const wd = this.windAt(s.dirX, s.dirZ);

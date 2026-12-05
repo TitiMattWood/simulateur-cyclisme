@@ -87,7 +87,14 @@ export interface PelotonOptions {
   playerTeam?: string;
   /** coéquipiers du joueur */
   teammates?: number;
+  /** contre-la-montre par équipe (les équipes partent groupées, à intervalle) */
+  ttt?: boolean;
 }
+
+/** Contre-la-montre : intervalle de départ individuel (s), par équipe (s), et vitesse de croisière (m/s). */
+export const TT_INTERVAL = 60;
+export const TTT_INTERVAL = 180;
+const TT_CRUISE = 12;
 
 export class AiRider {
   readonly params: PhysicsParams;
@@ -102,6 +109,8 @@ export class AiRider {
   state: AiState = 'pack';
   stateT = 0;
   finishTime: number | null = null;
+  /** CLM : décalage de départ (s) par rapport au « top » du joueur ; <0 = parti avant lui */
+  startOffset = 0;
   /** sprint pancarte : distance du panneau visé (le coureur sprinte jusqu'à le passer) */
   sprintTarget: number | null = null;
   /** fiche du coureur (nom complet, équipe, fatigue), si elle existe */
@@ -167,6 +176,8 @@ export class Peloton {
   private elapsed = 0;
   /** contre-la-montre : chacun roule seul, sans aspiration, classé au temps */
   readonly tt: boolean;
+  /** contre-la-montre par équipe : les équipes partent groupées, à intervalle */
+  readonly ttt: boolean;
   private rnd: () => number;
   private pending: PelotonEvent[] = [];
   private decideT = 0;
@@ -185,6 +196,7 @@ export class Peloton {
   ) {
     this.rnd = rng(seed);
     this.tt = setup.mode === 'race' && setup.raceType === 'tt';
+    this.ttt = this.tt && !!opts.ttt;
     const n = Math.max(1, Math.min(MAX_AI - (opts.roster ? 0 : Math.max(0, opts.teammates ?? 0)), Math.round(setup.riders)));
     const roster = opts.roster ?? (setup.mode === 'race'
       // course unique : N équipes, total de coureurs (joueur compris)
@@ -206,9 +218,34 @@ export class Peloton {
       const d = startDist + 2 + i * 1.15;
       this.riders.push(new AiRider(i, shortName(rec), team.name, kind, Math.round(ftp), look, d, rec));
     });
+    if (this.tt) this.assignTTStarts(opts.playerTeam ?? '');
     // le premier de l'ordre est le plus en avant
     this.order = this.riders.map((_, i) => i).sort((a, b) => this.riders[b].dist - this.riders[a].dist);
     this.relayPeriod = 45 + this.rnd() * 45;
+  }
+
+  /**
+   * Décalages de départ du contre-la-montre, autour du « top » du joueur (offset 0) :
+   * en individuel chaque coureur part à TT_INTERVAL d'écart, en équipe chaque équipe part
+   * groupée à TTT_INTERVAL. Les coureurs partis avant le joueur sont pré-positionnés sur la route.
+   */
+  private assignTTStarts(playerTeam: string): void {
+    if (this.ttt) {
+      const teamIdOf = (r: AiRider) => r.record?.teamId ?? r.team;
+      const others = [...new Set(this.riders.map(teamIdOf))].filter((tm) => tm !== playerTeam);
+      const half = Math.floor(others.length / 2);
+      const slot = new Map<string, number>([[playerTeam, 0]]);
+      others.forEach((tm, i) => slot.set(tm, i < half ? i - half : i - half + 1));
+      for (const r of this.riders) r.startOffset = (slot.get(teamIdOf(r)) ?? 0) * TTT_INTERVAL;
+    } else {
+      const h = Math.floor(this.riders.length / 2);
+      this.riders.forEach((r, i) => {
+        const s = i - h; // …,-2,-1,0,1,2,… en sautant 0 (réservé au joueur)
+        r.startOffset = (s >= 0 ? s + 1 : s) * TT_INTERVAL;
+      });
+    }
+    // partis avant le joueur : déjà sur la route ; partis après : en attente sur la ligne
+    for (const r of this.riders) r.dist += Math.max(0, -r.startOffset) * TT_CRUISE;
   }
 
   /** Annonces apparues depuis le dernier appel. */
@@ -502,10 +539,14 @@ export class Peloton {
     this.riders.forEach((r, k) => { r.targetLateral = (k % 3) * 0.9 - 0.3; });
     for (const r of this.riders) {
       r.stateT += dt;
+      // encore sur la rampe : ce coureur n'est pas parti (il attend son top)
+      if (this.elapsed < r.startOffset) { r.power = 0; continue; }
       r.lateral += (r.targetLateral - r.lateral) * Math.min(1, dt * 1.5);
       const { c, road } = this.conditions(r.dist, Math.max(r.dyn.v, 5), r.look.frame, 1, env);
-      c.draft = 1; // pas d'abri en CLM
-      r.draft = 1;
+      // individuel : aucun abri ; par équipe : abri de la paceline (relais en file)
+      const shelter = this.ttt ? 0.74 : 1;
+      c.draft = shelter;
+      r.draft = shelter;
       let target: number;
       if (r.state === 'finished') {
         target = r.ftp * 0.35;
@@ -515,7 +556,8 @@ export class Peloton {
         if (road.grade > 0.02) k = 1.06;
         else if (road.grade < -0.04) k = 0.5;
         else if (road.grade < 0) k = 1 + road.grade * 8;
-        target = r.ftp * 0.96 * k;
+        // en équipe, la paceline permet de rouler au-dessus du seuil
+        target = r.ftp * (this.ttt ? 1.0 : 0.96) * k;
         if (r.kind === 'climber' && road.grade > 0.03) target *= 1.05;
         if (r.energy < 0.12) target *= 0.7; // à court de jus : on lève le pied
         target = Math.min(target, r.maxPower);
@@ -524,7 +566,7 @@ export class Peloton {
       const v = r.dyn.step(dt, p, c, road.vmax);
       r.dist += v * dt;
       if (env.finish !== null && r.finishTime === null && r.dist >= env.finish) {
-        r.finishTime = this.elapsed;
+        r.finishTime = this.elapsed - r.startOffset; // chrono individuel (déduit du décalage de départ)
         r.state = 'finished';
       }
     }
