@@ -28,14 +28,19 @@ export function commentaryKey(key: PelotonEvent['key']): I18nKey | null {
  * Présentateur : lit à voix haute (synthèse vocale du navigateur) les moments-clés de la course,
  * dans la langue de l'interface. Dégrade en silence si le navigateur n'a pas la synthèse vocale.
  */
+/** Rôle de la voix : le speaker de la course, ou le directeur sportif dans l'oreillette. */
+export type VoiceRole = 'announcer' | 'ds';
+
 export class Speaker {
   private enabled: boolean;
   private synth: SpeechSynthesis | null;
   private voice: SpeechSynthesisVoice | null = null;
   /** horodatage du dernier commentaire d'ambiance (anti-bavardage) */
   private lastChatter = 0;
+  private role: VoiceRole;
 
-  constructor(enabled = true) {
+  constructor(enabled = true, role: VoiceRole = 'announcer') {
+    this.role = role;
     this.synth = typeof window !== 'undefined' && 'speechSynthesis' in window ? window.speechSynthesis : null;
     this.enabled = enabled && !!this.synth;
     if (this.synth) {
@@ -45,11 +50,14 @@ export class Speaker {
     }
   }
 
-  /** Choisit une voix qui correspond à la langue de l'appli (fr ou en). */
+  /** Choisit une voix dans la langue de l'appli (fr/en) ; le DS prend une voix différente du speaker. */
   private pickVoice(): void {
     const want = getLang();
-    const voices = this.synth?.getVoices() ?? [];
-    this.voice = voices.find((v) => v.lang.toLowerCase().startsWith(want)) ?? voices[0] ?? null;
+    const voices = (this.synth?.getVoices() ?? []).filter((v) => v.lang.toLowerCase().startsWith(want));
+    const pool = voices.length ? voices : (this.synth?.getVoices() ?? []);
+    if (!pool.length) { this.voice = null; return; }
+    // le DS prend la 2ᵉ voix disponible (s'il y en a) pour se distinguer du speaker
+    this.voice = this.role === 'ds' && pool.length > 1 ? pool[1] : pool[0];
   }
 
   /** Prononce un texte. priority = true coupe ce qui est en cours (ex. décompte, arrivée). */
@@ -60,8 +68,10 @@ export class Speaker {
     const u = new SpeechSynthesisUtterance(text);
     if (this.voice) u.voice = this.voice;
     u.lang = this.voice?.lang ?? (getLang() === 'fr' ? 'fr-FR' : 'en-US');
-    u.rate = 1.08;
-    u.volume = 0.95;
+    // l'oreillette du DS : voix un peu plus grave et plus proche
+    u.rate = this.role === 'ds' ? 1.04 : 1.08;
+    u.pitch = this.role === 'ds' ? 0.92 : 1.0;
+    u.volume = this.role === 'ds' ? 1.0 : 0.95;
     this.synth.speak(u);
   }
 

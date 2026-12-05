@@ -426,6 +426,7 @@ export class App {
       <details class="pf-sec"><summary>${t('setup.ambiance')}</summary><div class="pf-body">
         <label class="check"><input type="checkbox" id="su-sound" ${su.sound ? 'checked' : ''}> ${t('setup.sound')}</label>
         <label class="check"><input type="checkbox" id="su-announcer" ${su.announcer ? 'checked' : ''}> ${t('setup.announcer')}</label>
+        <label class="check"><input type="checkbox" id="su-coach" ${su.coach ? 'checked' : ''}> ${t('setup.coach')}</label>
         <p class="hint">${t('setup.ambianceHint')}</p>
       </div></details>
       <details class="pf-sec" ${sel?.entry ? 'open' : ''}><summary>${t('ride.routes')}</summary><div class="pf-body">
@@ -575,6 +576,7 @@ export class App {
     $<HTMLInputElement>(this.ui, '#su-signs')?.addEventListener('change', (e) => saveSetup({ signSprints: (e.target as HTMLInputElement).checked }, false));
     $<HTMLInputElement>(this.ui, '#su-sound')?.addEventListener('change', (e) => saveSetup({ sound: (e.target as HTMLInputElement).checked }, false));
     $<HTMLInputElement>(this.ui, '#su-announcer')?.addEventListener('change', (e) => saveSetup({ announcer: (e.target as HTMLInputElement).checked }, false));
+    $<HTMLInputElement>(this.ui, '#su-coach')?.addEventListener('change', (e) => saveSetup({ coach: (e.target as HTMLInputElement).checked }, false));
     $<HTMLSelectElement>(this.ui, '#su-km')?.addEventListener('change', (e) => saveSetup({ raceKm: Number((e.target as HTMLSelectElement).value) }, false));
     $<HTMLSelectElement>(this.ui, '#su-wind')?.addEventListener('change', (e) => saveSetup({ wind: (e.target as HTMLSelectElement).value as RideSetup['wind'] }));
     $<HTMLSelectElement>(this.ui, '#su-winddir')?.addEventListener('change', (e) => saveSetup({ windDir: (e.target as HTMLSelectElement).value as RideSetup['windDir'] }, false));
@@ -1347,7 +1349,7 @@ export class App {
       onPauseMenu: () => this.showPause(),
       onFinish: (summary, samples, ranking, stageScores) => this.onRideFinish(summary, samples, ranking, stageScores),
       portrait: (look) => riderPortrait(this.engine.renderer, look),
-      onAmbiance: (sound, announcer) => { Object.assign(this.setup, { sound, announcer }); writeSave(this.save); },
+      onAmbiance: (sound, announcer, coach) => { Object.assign(this.setup, { sound, announcer, coach }); writeSave(this.save); },
     }, this.setup, raceCtx);
     ride.scene.environment = this.engine.environment();
     ride.scene.environmentIntensity = 0.45;
