@@ -88,9 +88,10 @@ export function objectiveMet(obj: Objective, f: FinalStats): boolean {
 }
 
 const JOKE_COUNT = 6;
-/** Cadence des prises de parole : délai mini entre deux conseils (s) et entre deux blagues (s). */
-const TALK_GAP = 18;
-const JOKE_GAP = 80;
+/** Cadence des prises de parole, tirée au hasard : conseil toutes les 30–40 s, blague toutes les 2–3 min. */
+const TALK_MIN = 30, TALK_MAX = 40;
+const JOKE_MIN = 120, JOKE_MAX = 180;
+const randIn = (min: number, max: number) => min + Math.random() * (max - min);
 
 export class DirectorSportif {
   private voice: Speaker;
@@ -101,6 +102,9 @@ export class DirectorSportif {
   /** temps écoulé depuis la dernière prise de parole et depuis la dernière blague */
   private sinceTalk = 99;
   private sinceJoke = 0;
+  /** délais courants (s), re-tirés au hasard après chaque conseil / blague */
+  private talkGap = randIn(TALK_MIN, TALK_MAX);
+  private jokeGap = randIn(JOKE_MIN, JOKE_MAX);
   /** dernière phrase dite : on évite de la répéter deux fois de suite (moins bavard) */
   private lastKey: I18nKey | null = null;
   private finalKmSaid = false;
@@ -119,6 +123,12 @@ export class DirectorSportif {
 
   get wBalFrac(): number {
     return this.wBal / this.wMax;
+  }
+
+  /** Remet le compteur de parole à zéro et re-tire au hasard le prochain délai entre conseils. */
+  private resetTalk(): void {
+    this.sinceTalk = 0;
+    this.talkGap = randIn(TALK_MIN, TALK_MAX);
   }
 
   /** Dit un texte après un délai (laisse le speaker finir d'abord : les deux voix partagent la file). */
@@ -152,10 +162,10 @@ export class DirectorSportif {
     if (ctx.remaining !== null && ctx.remaining < 1000 && !this.finalKmSaid) {
       this.finalKmSaid = true;
       this.voice.say(t('ds.finalKm'));
-      this.sinceTalk = 0;
+      this.resetTalk();
       return { targetW: target, wBalFrac: this.wBalFrac };
     }
-    if (this.sinceTalk >= TALK_GAP) this.maybeSpeak(power, target, ctx);
+    if (this.sinceTalk >= this.talkGap) this.maybeSpeak(power, target, ctx);
     return { targetW: target, wBalFrac: this.wBalFrac };
   }
 
@@ -169,14 +179,14 @@ export class DirectorSportif {
     if (power < target * 0.7 && frac > 0.4) { this.line('ds.push'); return; }
     if (frac > 0.75 && power < this.ftp * 0.6) { this.line('ds.recover'); return; }
     // moment calme : une blague de temps en temps
-    if (this.sinceJoke >= JOKE_GAP) { this.joke(); return; }
+    if (this.sinceJoke >= this.jokeGap) { this.joke(); return; }
   }
 
   private line(key: I18nKey, params?: Record<string, string | number>): void {
     // on ne radote pas : si c'est la même phrase que la dernière fois, on se tait (situation inchangée)
     if (key === this.lastKey) return;
     this.voice.say(t(key, params));
-    this.sinceTalk = 0;
+    this.resetTalk();
     this.lastKey = key;
   }
 
@@ -184,35 +194,36 @@ export class DirectorSportif {
     const n = 1 + Math.floor(Math.random() * JOKE_COUNT);
     const key = `ds.joke${n}` as I18nKey;
     this.voice.say(t(key));
-    this.sinceTalk = 0;
+    this.resetTalk();
     this.sinceJoke = 0;
+    this.jokeGap = randIn(JOKE_MIN, JOKE_MAX);
     this.lastKey = key;
   }
 
   /** Attaque d'un adversaire : le DS réagit (prioritaire). */
   rivalAttack(name: string): void {
     this.voice.say(t('ds.rivalAttack', { name }), true);
-    this.sinceTalk = 0;
+    this.resetTalk();
   }
 
   /** Position d'un adversaire proche devant (gap en secondes). */
   rivalAhead(name: string, sec: number): void {
-    if (this.sinceTalk < TALK_GAP) return;
+    if (this.sinceTalk < this.talkGap) return;
     this.voice.say(t('ds.rivalAhead', { name, s: Math.round(sec) }));
-    this.sinceTalk = 0;
+    this.resetTalk();
   }
 
   /** Accuse réception d'un ordre d'équipe donné par le joueur (prioritaire : réaction immédiate). */
   ackOrder(text: string): void {
     this.voice.say(text, true);
-    this.sinceTalk = 0;
+    this.resetTalk();
   }
 
   /** Le coureur revient sur le groupe. */
   catching(): void {
-    if (this.sinceTalk < TALK_GAP) return;
+    if (this.sinceTalk < this.talkGap) return;
     this.voice.say(t('ds.catching'));
-    this.sinceTalk = 0;
+    this.resetTalk();
   }
 
   /** Bilan des objectifs à l'arrivée : annonce réussite/échec (différée) et renvoie le texte du HUD. */
