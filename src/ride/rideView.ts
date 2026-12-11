@@ -25,6 +25,7 @@ import { SoundManager } from '../audio/sound';
 import { Speaker } from '../audio/speaker';
 import { DirectorSportif, gotDropped } from './ai/coach';
 import { Crowd, crowdPlacements } from '../render/crowd';
+import { RaceVehicles, convoyLayout } from '../render/vehicles';
 import { SignSprints, SPRINT_DISTANCE, SPRINT_XP } from './signSprint';
 import { lookFromProfile, type RiderLook } from '../render/look';
 import { CameraRig, CAM_MODES, type CamMode } from '../render/cameras';
@@ -176,6 +177,7 @@ export class RideView implements View {
   private sound: SoundManager | null = null;
   private speaker: Speaker | null = null;
   private crowd: Crowd | null = null;
+  private vehicles: RaceVehicles | null = null;
   /** directeur sportif (coach dans l'oreillette), en course seulement */
   private coach: DirectorSportif | null = null;
   /** le DS a-t-il annoncé les objectifs au départ ? + cumul de puissance pour le bilan */
@@ -469,6 +471,14 @@ export class RideView implements View {
         difficulty: su.difficulty, enabled: su.coach !== false,
       });
       this.coachObjText = this.coach.objectives.map((o) => t(o.labelKey, o.labelParams)).join(' · ');
+    }
+    // véhicules de course (caravane) : courses sur route uniquement, pas en contre-la-montre
+    if (su.mode === 'race' && this.peloton && !this.peloton.tt) {
+      const hex = (s?: string) => (s ? parseInt(s.slice(1), 16) : undefined);
+      const teamColor = hex(teamById(this.profile.teamId)?.jersey[0]);
+      const rivalRec = this.peloton.riders.find((r) => !r.isTeammate && r.record)?.record;
+      const rivalColor = hex(rivalRec ? teamById(rivalRec.teamId)?.jersey[0] : undefined);
+      this.vehicles = new RaceVehicles(this.scene, this.track, { teamColor, rivalColor });
     }
   }
 
@@ -1070,6 +1080,20 @@ export class RideView implements View {
           this.aiLod[i] = 0;
         }
       });
+      // caravane : ouvreuse devant la tête, moto-ardoise (écart échappée) et voitures d'équipe
+      if (this.vehicles) {
+        const live = riders.filter((r) => r.finishTime === null);
+        let front = this.dist, back = this.dist, packFront = this.dist, breakFront = -Infinity;
+        for (const r of live) {
+          if (r.dist > front) front = r.dist;
+          if (r.dist < back) back = r.dist;
+          const away = r.state === 'break' || r.state === 'attack';
+          if (away) { if (r.dist > breakFront) breakFront = r.dist; }
+          else if (r.dist > packFront) packFront = r.dist;
+        }
+        const breakGap = breakFront > packFront ? breakFront - packFront : 0;
+        this.vehicles.update(convoyLayout({ front, back, breakGap, speed: this.dyn.v }));
+      }
     }
     this.world.update(this.rider.root.position.x, this.rider.root.position.z, this.dist);
     this.routeMesh?.update(this.dist);
@@ -1225,6 +1249,7 @@ export class RideView implements View {
     this.speaker?.dispose();
     this.coach?.dispose();
     this.crowd?.dispose();
+    this.vehicles?.dispose();
     for (const m of [...this.aiModels, ...this.aiLow, ...this.preview.map((p) => p.model)]) m.dispose();
   }
 }
