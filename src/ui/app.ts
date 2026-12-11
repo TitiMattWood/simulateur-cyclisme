@@ -1066,6 +1066,20 @@ export class App {
         ${sel('pf-lang', 'pf.lang', ['fr', 'en'] as const, p.lang, (v) => (v === 'fr' ? 'Français' : 'English'))}
       </div>`;
 
+    // aide des touches pendant la sortie (les raccourcis ne sont documentés nulle part ailleurs)
+    const kbd = (k: string) => `<kbd>${escapeHtml(k)}</kbd>`;
+    const help = `
+      <ul class="keys">
+        <li><span class="k">${kbd('C')} ${kbd('1')}–${kbd('5')}</span><span>${t('help.cam')}</span></li>
+        <li><span class="k">${kbd('B')}</span><span>${t('help.back')}</span></li>
+        <li><span class="k">${kbd('←')} ${kbd('→')} ${kbd('U')}</span><span>${t('help.steer')}</span></li>
+        <li><span class="k">${kbd('H')}</span><span>${t('help.hud')}</span></li>
+        <li><span class="k">${kbd('M')}</span><span>${t('help.sound')}</span></li>
+        <li><span class="k">${kbd('V')}</span><span>${t('help.speaker')}</span></li>
+        <li><span class="k">${kbd('D')}</span><span>${t('help.coach')}</span></li>
+        <li><span class="k">${kbd('Esc')} ${kbd('P')}</span><span>${t('help.pause')}</span></li>
+      </ul>`;
+
     return `
       <form class="profile" id="profile-form">
         ${section('rider', 'pf.sec.rider', rider)}
@@ -1076,6 +1090,7 @@ export class App {
           <div class="effect" id="pf-effect">${roadEffectHtml(p)}</div>`)}
         ${section('drive', 'pf.sec.drive', drive)}
         ${section('display', 'pf.sec.display', display)}
+        ${section('help', 'help.title', help)}
         <p class="hint preview-note" id="pf-dirty" hidden>${t('pf.preview')}</p>
         <button type="submit" class="primary big">${t('pf.save')}</button>
       </form>
