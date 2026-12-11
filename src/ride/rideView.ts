@@ -14,7 +14,7 @@ import { RiderLow } from '../render/riderLow';
 import { RiderModel } from '../render/riderModel';
 import { aiLook } from './ai/looks';
 import { teamById } from '../data/teams';
-import { Peloton, type RankEntry, type PelotonEnv } from './ai/peloton';
+import { Peloton, type RankEntry, type PelotonEnv, type TeamOrder } from './ai/peloton';
 import { defaultSetup, WIND_SPEED, type RideSetup } from './setup';
 import type { RiderRecord } from './ai/roster';
 import { assembleStageScore, teamTimeOrder, type ScoringPoint, type StageScore } from './tour';
@@ -442,7 +442,7 @@ export class RideView implements View {
       wind: this.wind,
       finish: this.raceFinish,
     };
-    this.raceHud = new RaceHud(this.overlay);
+    this.raceHud = new RaceHud(this.overlay, (o) => this.issueOrder(o));
     if (su.mode === 'group' && su.signSprints) this.sprints = new SignSprints(this.track, this.net);
     this.buildAmbiance();
   }
@@ -721,6 +721,13 @@ export class RideView implements View {
         this.cb.onAmbiance?.(this.setup.sound, this.setup.announcer, this.setup.coach);
         break;
       }
+      // ordres d'équipe (course avec coéquipiers)
+      case 't': case 'T': this.issueOrder('tempo'); break;
+      case 'g': case 'G': this.issueOrder('chase'); break;
+      case 'e': case 'E': this.issueOrder('leadout'); break;
+      case 'l': case 'L': this.issueOrder('support'); break;
+      case 'a': case 'A': this.issueOrder('attack'); break;
+      case 'r': case 'R': this.issueOrder('ease'); break;
       case ' ': case 'p': case 'P': case 'Escape':
         e.preventDefault();
         this.pause();
@@ -1140,6 +1147,8 @@ export class RideView implements View {
           }
           this.raceHud?.setCoach({ targetW: this.coachTargetW, power: this.live.power, wBalFrac: this.coachWbal, objective: this.coachObjText });
         }
+        // barre d'ordres d'équipe (visible seulement s'il y a des coéquipiers en course)
+        this.raceHud.setOrders(this.peloton.currentOrder, this.peloton.hasTeammates && this.setup.mode === 'race');
       }
     }
   }
@@ -1152,6 +1161,19 @@ export class RideView implements View {
     const avgW = this.coachTime > 0 ? this.coachPowerSum / this.coachTime : 0;
     const text = this.coach.finish({ rank: rank || rk.length, avgW, dropped: this.coachDropped });
     window.setTimeout(() => this.raceHud?.note(text), 1200);
+  }
+
+  /** Donne un ordre d'équipe (touche ou bouton) ; confirme à l'écran et dans l'oreillette. */
+  private issueOrder(order: TeamOrder): void {
+    if (!this.peloton || this.setup.mode !== 'race' || !this.peloton.hasTeammates) return;
+    const res = this.peloton.setTeamOrder(order);
+    const name = res.mate?.name ?? '';
+    const label = order === 'support' && name ? t('order.supportMate', { name })
+      : order === 'attack' && name ? t('order.attackMate', { name })
+      : t(`order.${order}` as I18nKey);
+    this.raceHud?.note(t('order.sent', { o: label }));
+    this.coach?.ackOrder(t('order.ack', { o: label }));
+    this.raceHud?.setOrders(this.peloton.currentOrder, true);
   }
 
   /**
