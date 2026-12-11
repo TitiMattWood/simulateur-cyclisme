@@ -88,6 +88,9 @@ export function objectiveMet(obj: Objective, f: FinalStats): boolean {
 }
 
 const JOKE_COUNT = 6;
+/** Cadence des prises de parole : délai mini entre deux conseils (s) et entre deux blagues (s). */
+const TALK_GAP = 18;
+const JOKE_GAP = 80;
 
 export class DirectorSportif {
   private voice: Speaker;
@@ -98,6 +101,8 @@ export class DirectorSportif {
   /** temps écoulé depuis la dernière prise de parole et depuis la dernière blague */
   private sinceTalk = 99;
   private sinceJoke = 0;
+  /** dernière phrase dite : on évite de la répéter deux fois de suite (moins bavard) */
+  private lastKey: I18nKey | null = null;
   private finalKmSaid = false;
   private briefed = false;
   /** minuteries des prises de parole différées (brief, bilan) — à nettoyer à la fin */
@@ -150,7 +155,7 @@ export class DirectorSportif {
       this.sinceTalk = 0;
       return { targetW: target, wBalFrac: this.wBalFrac };
     }
-    if (this.sinceTalk >= 8) this.maybeSpeak(power, target, ctx);
+    if (this.sinceTalk >= TALK_GAP) this.maybeSpeak(power, target, ctx);
     return { targetW: target, wBalFrac: this.wBalFrac };
   }
 
@@ -164,19 +169,24 @@ export class DirectorSportif {
     if (power < target * 0.7 && frac > 0.4) { this.line('ds.push'); return; }
     if (frac > 0.75 && power < this.ftp * 0.6) { this.line('ds.recover'); return; }
     // moment calme : une blague de temps en temps
-    if (this.sinceJoke >= 32) { this.joke(); return; }
+    if (this.sinceJoke >= JOKE_GAP) { this.joke(); return; }
   }
 
   private line(key: I18nKey, params?: Record<string, string | number>): void {
+    // on ne radote pas : si c'est la même phrase que la dernière fois, on se tait (situation inchangée)
+    if (key === this.lastKey) return;
     this.voice.say(t(key, params));
     this.sinceTalk = 0;
+    this.lastKey = key;
   }
 
   private joke(): void {
     const n = 1 + Math.floor(Math.random() * JOKE_COUNT);
-    this.voice.say(t(`ds.joke${n}` as I18nKey));
+    const key = `ds.joke${n}` as I18nKey;
+    this.voice.say(t(key));
     this.sinceTalk = 0;
     this.sinceJoke = 0;
+    this.lastKey = key;
   }
 
   /** Attaque d'un adversaire : le DS réagit (prioritaire). */
@@ -187,7 +197,7 @@ export class DirectorSportif {
 
   /** Position d'un adversaire proche devant (gap en secondes). */
   rivalAhead(name: string, sec: number): void {
-    if (this.sinceTalk < 8) return;
+    if (this.sinceTalk < TALK_GAP) return;
     this.voice.say(t('ds.rivalAhead', { name, s: Math.round(sec) }));
     this.sinceTalk = 0;
   }
@@ -200,7 +210,7 @@ export class DirectorSportif {
 
   /** Le coureur revient sur le groupe. */
   catching(): void {
-    if (this.sinceTalk < 8) return;
+    if (this.sinceTalk < TALK_GAP) return;
     this.voice.say(t('ds.catching'));
     this.sinceTalk = 0;
   }
