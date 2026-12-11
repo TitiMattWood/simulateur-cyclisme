@@ -192,6 +192,12 @@ export class DirectorSportif {
     this.sinceTalk = 0;
   }
 
+  /** Accuse réception d'un ordre d'équipe donné par le joueur (prioritaire : réaction immédiate). */
+  ackOrder(text: string): void {
+    this.voice.say(text, true);
+    this.sinceTalk = 0;
+  }
+
   /** Le coureur revient sur le groupe. */
   catching(): void {
     if (this.sinceTalk < 8) return;

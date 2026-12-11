@@ -1078,6 +1078,7 @@ export class App {
         <li><span class="k">${kbd('V')}</span><span>${t('help.speaker')}</span></li>
         <li><span class="k">${kbd('D')}</span><span>${t('help.coach')}</span></li>
         <li><span class="k">${kbd('Esc')} ${kbd('P')}</span><span>${t('help.pause')}</span></li>
+        <li><span class="k">${kbd('T')} ${kbd('G')} ${kbd('E')} ${kbd('L')} ${kbd('A')} ${kbd('R')}</span><span>${t('help.orders')}</span></li>
       </ul>`;
 
     return `

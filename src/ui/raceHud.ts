@@ -5,7 +5,13 @@
  */
 import { t, type I18nKey } from '../i18n';
 import { escapeHtml, fmtKm, fmtNum } from './format';
-import type { RankEntry, PelotonEvent } from '../ride/ai/peloton';
+import type { RankEntry, PelotonEvent, TeamOrder } from '../ride/ai/peloton';
+
+/** Boutons d'ordres d'équipe : [ordre, touche clavier, emoji]. */
+const ORDER_BTNS: Array<[TeamOrder, string, string]> = [
+  ['tempo', 'T', '🚂'], ['chase', 'G', '🎯'], ['leadout', 'E', '🛡️'],
+  ['support', 'L', '🤝'], ['attack', 'A', '🚀'], ['ease', 'R', '😌'],
+];
 
 export interface RaceHudState {
   mode: 'group' | 'race';
@@ -31,8 +37,9 @@ export class RaceHud {
   private board: HTMLElement;
   private toast: HTMLElement;
   private toastTimer = 0;
+  private ordersEl: HTMLElement;
 
-  constructor(parent: HTMLElement) {
+  constructor(parent: HTMLElement, onOrder?: (o: TeamOrder) => void) {
     this.el = document.createElement('div');
     this.el.className = 'race-hud';
     this.el.innerHTML = `
@@ -46,10 +53,19 @@ export class RaceHud {
         <div class="coach-wbal"><div data-q="coachwbal"></div></div>
       </div>
       <div class="hud-box board" data-q="board"></div>
+      <div class="orders" data-q="orders" hidden>
+        <span class="orders-title">${t('order.title')}</span>
+        ${ORDER_BTNS.map(([o, k, ico]) => `<button data-order="${o}" title="${escapeHtml(t(`order.${o}` as I18nKey))}">${ico}<kbd>${k}</kbd></button>`).join('')}
+      </div>
       <div class="sign-box" data-q="sign"></div>
       <div class="race-toast" data-q="toast"></div>
       <div class="tt-countdown" data-q="count" hidden></div>`;
     parent.appendChild(this.el);
+    this.ordersEl = this.el.querySelector('[data-q="orders"]') as HTMLElement;
+    this.ordersEl.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest('button');
+      if (b && onOrder) onOrder(b.dataset.order as TeamOrder);
+    });
     const q = (k: string) => this.el.querySelector(`[data-q="${k}"]`) as HTMLElement;
     this.draftBar = q('dbar');
     this.draftText = q('dtext');
@@ -97,6 +113,15 @@ export class RaceHud {
     this.countEl.hidden = false;
     this.countEl.classList.remove('go');
     this.countEl.textContent = String(Math.ceil(sec));
+  }
+
+  /** Barre d'ordres d'équipe : visible seulement si le joueur a des coéquipiers ; surligne l'ordre actif. */
+  setOrders(active: TeamOrder, show: boolean): void {
+    this.ordersEl.hidden = !show;
+    if (!show) return;
+    for (const b of this.ordersEl.querySelectorAll<HTMLElement>('button')) {
+      b.classList.toggle('on', b.dataset.order === active && active !== 'none');
+    }
   }
 
   /** Affiche une annonce quelques secondes. */

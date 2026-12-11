@@ -27,6 +27,32 @@ export type AiKind = RiderKind;
 export const MAX_AI = 29;
 export type AiState = 'pack' | 'pull' | 'attack' | 'break' | 'sprint' | 'finished';
 
+/**
+ * Ordre d'équipe donné par le joueur à ses coéquipiers :
+ * none (laissés à leur IA), tempo (rouler en tête/contrôler), chase (chasser une échappée),
+ * leadout (emmener le joueur), support (travailler pour le sprinteur de l'équipe),
+ * attack (envoyer un équipier devant — action ponctuelle), ease (repos / au feeling).
+ */
+export type TeamOrder = 'none' | 'tempo' | 'chase' | 'leadout' | 'support' | 'attack' | 'ease';
+
+/** Forme minimale d'un coéquipier pour les choix d'ordres (testable sans moteur). */
+export interface MateInfo { id: number; kind: AiKind; ftp: number; energy: number; }
+
+/** Désigne le leader pour qui l'équipe travaille/sprinte : un sprinteur, sinon le plus fort. */
+export function pickSprintLeader(mates: MateInfo[]): number | null {
+  if (!mates.length) return null;
+  const sprinters = mates.filter((m) => m.kind === 'sprinter');
+  const pool = sprinters.length ? sprinters : mates;
+  return pool.reduce((a, b) => (b.ftp > a.ftp ? b : a)).id;
+}
+
+/** Désigne l'équipier qui part à l'attaque : le plus frais, puncheur/grimpeur de préférence. */
+export function pickAttacker(mates: MateInfo[]): number | null {
+  if (!mates.length) return null;
+  const score = (m: MateInfo) => m.energy + (m.kind === 'climber' ? 0.15 : m.kind === 'rouleur' ? 0.08 : 0);
+  return mates.reduce((a, b) => (score(b) > score(a) ? b : a)).id;
+}
+
 /** Ce que le peloton doit savoir de la route à une distance donnée. */
 export interface RoadInfo {
   grade: number;
@@ -185,6 +211,9 @@ export class Peloton {
   playerDraft = 1;
   /** angle du vent apparent au niveau du joueur (pour l'affichage) */
   yaw = 0;
+  /** ordre d'équipe courant donné par le joueur, et l'équipier désigné (pilote / leader protégé) */
+  private teamOrder: TeamOrder = 'none';
+  private orderMateId: number | null = null;
 
   constructor(
     readonly setup: RideSetup,
@@ -257,6 +286,67 @@ export class Peloton {
 
   private announce(key: PelotonEvent['key'], name?: string): void {
     this.pending.push({ key, name });
+  }
+
+  /** Coéquipiers du joueur encore en course (ni arrivés). */
+  teammates(): AiRider[] {
+    return this.riders.filter((r) => r.isTeammate && r.state !== 'finished');
+  }
+
+  get hasTeammates(): boolean {
+    return this.riders.some((r) => r.isTeammate);
+  }
+
+  get currentOrder(): TeamOrder {
+    return this.teamOrder;
+  }
+
+  /**
+   * Donne un ordre d'équipe. « attack » est une action ponctuelle (un équipier part aussitôt) et
+   * ne reste pas affichée ; les autres ordres restent actifs. Renvoie le coéquipier concerné s'il
+   * y en a un (pour le retour vocal / HUD).
+   */
+  setTeamOrder(order: TeamOrder): { order: TeamOrder; mate: AiRider | null } {
+    const mates = this.teammates();
+    const info = (r: AiRider): MateInfo => ({ id: r.id, kind: r.kind, ftp: r.ftp, energy: r.energy });
+    if (order === 'attack') {
+      const id = pickAttacker(mates.map(info));
+      const mate = mates.find((m) => m.id === id) ?? null;
+      if (mate && mate.state !== 'break') { mate.state = 'attack'; mate.stateT = 0; this.announce('ev.attack', mate.name); }
+      return { order: 'none', mate }; // ponctuel : l'ordre affiché ne change pas
+    }
+    this.teamOrder = order;
+    if (order === 'leadout') {
+      // le poisson-pilote : le coéquipier le plus costaud (rouleur/sprinteur)
+      this.orderMateId = pickSprintLeader(mates.map(info));
+    } else if (order === 'support') {
+      this.orderMateId = pickSprintLeader(mates.map(info));
+    } else {
+      this.orderMateId = null;
+    }
+    const mate = this.orderMateId !== null ? mates.find((m) => m.id === this.orderMateId) ?? null : null;
+    return { order, mate };
+  }
+
+  /** Puissance cible d'un coéquipier selon l'ordre en cours (quand il est dans le paquet). */
+  private teammateOrderPower(r: AiRider, player: PlayerState, remaining: number | null, c: Conditions, base: number): number {
+    switch (this.teamOrder) {
+      case 'ease': return r.ftp * 0.6;
+      case 'tempo': return Math.max(base, r.ftp * 0.9);
+      case 'chase': return Math.max(base, r.ftp * 1.0);
+      case 'support':
+        // le leader protégé se préserve ; les autres roulent pour lui
+        return r.id === this.orderMateId ? r.ftp * 0.75 : Math.max(base, r.ftp * 0.92);
+      case 'leadout': {
+        if (r.id !== this.orderMateId) return Math.max(base, r.ftp * 0.88); // les autres contrôlent
+        const toGo = remaining ?? Infinity;
+        if (toGo < 350) return r.maxPower * 0.95; // relance finale avant de laisser filer le joueur
+        // tient environ 2,5 m devant le joueur pour l'abriter
+        const want = player.dist + 2.5;
+        return powerForSpeed(Math.max(3, player.v), c, r.params) + 40 * (want - r.dist);
+      }
+      default: return base;
+    }
   }
 
   /** Coureurs encore « dans le paquet » (ni échappés, ni arrivés), dans l'ordre de rotation. */
@@ -443,6 +533,10 @@ export class Peloton {
         target = powerForSpeed(refV, c, r.params) + 32 * err + 70 * (refV - r.dyn.v);
         if (r.state === 'pull' && err > -1.5 && r.stateT > 3) r.state = 'pack';
       }
+      // ordres d'équipe : les coéquipiers « dans le paquet » suivent la consigne du joueur
+      if (r.isTeammate && this.teamOrder !== 'none' && (r.state === 'pack' || r.state === 'pull')) {
+        target = this.teammateOrderPower(r, player, remaining, c, target);
+      }
       const p = r.spend(target, dt);
       const v = r.dyn.step(dt, p, c, road.vmax);
       r.dist += v * dt;
@@ -511,7 +605,8 @@ export class Peloton {
         r.state = 'pack';
         r.stateT = 0;
         this.announce('ev.caught', r.name);
-      } else if (r.state === 'pack' && toGo > 1500) {
+      } else if (r.state === 'pack' && toGo > 1500 && !(r.isTeammate && this.teamOrder !== 'none')) {
+        // un coéquipier sous ordre obéit : il n'attaque pas de lui-même
         const p = climbing
           ? (r.kind === 'climber' ? 0.06 : 0.015) * (r.energy > 0.6 ? 1 : 0)
           : (r.kind === 'rouleur' && this.elapsed > 90 ? 0.004 : 0.001) * (r.energy > 0.75 ? 1 : 0);
