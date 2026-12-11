@@ -231,6 +231,12 @@ button.big { width: 100%; padding: 14px; font-size: 1.1rem; margin-top: 8px; }
 .seg button.sel { border-color: var(--accent); background: rgba(228,87,46,.18); }
 .tab-body > .pf-sec { margin-top: 10px; }
 .pf-body h4.sub { margin: 8px 0 2px; font-size: .8rem; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+.keys { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+.keys li { display: flex; align-items: center; gap: 10px; font-size: .9rem; }
+.keys .k { flex: none; min-width: 92px; display: flex; gap: 4px; align-items: center; }
+.keys span:last-child { color: var(--muted); }
+kbd { font: inherit; font-size: .78rem; min-width: 1.4em; text-align: center; padding: 2px 6px; border-radius: 6px;
+  background: rgba(255,255,255,.08); border: 1px solid var(--line); border-bottom-width: 2px; }
 
 .cta { position: absolute; right: 22px; bottom: 22px; width: 320px; display: flex; flex-direction: column; gap: 8px; }
 .cta-info { display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; background: rgba(14,17,21,.88); border: 1px solid var(--line); border-radius: 10px; }

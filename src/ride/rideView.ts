@@ -23,7 +23,7 @@ import { fetchWeather, windVector } from '../geo/weather';
 import { RaceHud } from '../ui/raceHud';
 import { SoundManager } from '../audio/sound';
 import { Speaker } from '../audio/speaker';
-import { DirectorSportif } from './ai/coach';
+import { DirectorSportif, gotDropped } from './ai/coach';
 import { Crowd, crowdPlacements } from '../render/crowd';
 import { SignSprints, SPRINT_DISTANCE, SPRINT_XP } from './signSprint';
 import { lookFromProfile, type RiderLook } from '../render/look';
@@ -183,6 +183,8 @@ export class RideView implements View {
   private coachPowerSum = 0;
   private coachTime = 0;
   private coachDropped = false;
+  /** dernière place connue du joueur (pour détecter une remontée) */
+  private coachLastRank = 99;
   /** secondes restantes où une attaque adverse est « chaude » (pour la cible de watts) */
   private coachAttackT = 0;
   /** texte des objectifs (préparé une fois) et dernière sortie de coach.update pour le HUD */
@@ -1098,11 +1100,12 @@ export class RideView implements View {
         const wd = this.windAt(s.dirX, s.dirZ);
         const vAir = Math.max(0, this.dyn.v + wd.head);
         const saved = (0.5 * rho * this.params.cda * vAir * vAir * this.dyn.v * (1 - this.playerDraft)) / this.params.drivetrain;
+        const rk = this.ranking();
         this.raceHud.update({
           mode: this.setup.mode === 'race' ? 'race' : 'group',
           draft: this.playerDraft,
           saved,
-          ranking: this.ranking(),
+          ranking: rk,
           speed: this.dyn.v,
           remaining: this.raceFinish !== null ? this.raceFinish - this.dist : null,
           crosswind: Math.abs(this.peloton.yaw) > 0.12,
@@ -1113,15 +1116,27 @@ export class RideView implements View {
         });
         // panneau du directeur sportif + suivi de position (adversaire devant, remontée, décrochage)
         if (this.coach && this.finishTime === null) {
-          const rk = this.ranking();
           const me = rk.findIndex((r) => r.isPlayer);
           if (me >= 0) {
-            if (me === rk.length - 1 && rk.length > 2) this.coachDropped = true;
-            const ahead = rk[me - 1];
-            if (ahead) {
-              const gapSec = Math.max(0, (ahead.dist - rk[me].dist)) / Math.max(3, this.dyn.v);
-              if (gapSec < 12) this.coach.rivalAhead(ahead.name, gapSec);
+            const v = Math.max(3, this.dyn.v);
+            // décrochage : écart net avec le coureur juste devant, dans la 2ᵉ moitié de course
+            const prev = rk[me - 1];
+            if (prev && prev.finishTime === null) {
+              const gapAhead = (prev.dist - rk[me].dist) / v;
+              const prog = this.raceFinish ? this.dist / this.raceFinish : (this.track.open ? 0 : this.dist / this.track.length);
+              if (gotDropped(prog, gapAhead)) this.coachDropped = true;
             }
+            // adversaire à reprendre : le plus proche devant, hors coéquipier et hors déjà arrivés
+            let rival = null as (typeof rk)[number] | null;
+            for (let i = me - 1; i >= 0; i--) { const r = rk[i]; if (!r.isTeammate && r.finishTime === null) { rival = r; break; } }
+            if (rival) {
+              const gapSec = Math.max(0, (rival.dist - rk[me].dist)) / v;
+              if (gapSec < 12) this.coach.rivalAhead(rival.name, gapSec);
+            }
+            // remontée au classement : le DS encourage
+            const rank = me + 1;
+            if (rank < this.coachLastRank - 0.5 && this.coachLastRank < 90) this.coach.catching();
+            this.coachLastRank = rank;
           }
           this.raceHud?.setCoach({ targetW: this.coachTargetW, power: this.live.power, wBalFrac: this.coachWbal, objective: this.coachObjText });
         }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { targetPower, pickObjectives, objectiveMet, type CoachCtx } from '../src/ride/ai/coach';
+import { targetPower, pickObjectives, objectiveMet, gotDropped, type CoachCtx } from '../src/ride/ai/coach';
 
 const flat: CoachCtx = { grade: 0, remaining: 20000, wBalFrac: 1, rivalAttacking: false, sprintIn: null };
 
@@ -45,5 +45,15 @@ describe('objectifs (pickObjectives / objectiveMet)', () => {
     expect(objectiveMet(hold, { rank: 1, avgW: 190, dropped: false })).toBe(false);
     const nod = { kind: 'noDrop' as const, target: 0, labelKey: 'ds.obj.noDrop' as const, labelParams: {} };
     expect(objectiveMet(nod, { rank: 10, avgW: 200, dropped: true })).toBe(false);
+  });
+});
+
+describe('décrochage (gotDropped)', () => {
+  it('ne déclenche pas tôt dans la course ni pour un petit écart', () => {
+    expect(gotDropped(0.2, 90)).toBe(false); // trop tôt (1er quart)
+    expect(gotDropped(0.8, 10)).toBe(false); // écart trop faible
+  });
+  it('déclenche sur un écart net dans la 2e moitié', () => {
+    expect(gotDropped(0.7, 50)).toBe(true);
   });
 });

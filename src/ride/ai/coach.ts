@@ -100,6 +100,8 @@ export class DirectorSportif {
   private sinceJoke = 0;
   private finalKmSaid = false;
   private briefed = false;
+  /** minuteries des prises de parole différées (brief, bilan) — à nettoyer à la fin */
+  private timers: ReturnType<typeof setTimeout>[] = [];
 
   constructor(opts: CoachOpts) {
     this.voice = new Speaker(opts.enabled !== false, 'ds');
@@ -114,12 +116,17 @@ export class DirectorSportif {
     return this.wBal / this.wMax;
   }
 
-  /** Annonce les objectifs au départ (une seule fois). */
+  /** Dit un texte après un délai (laisse le speaker finir d'abord : les deux voix partagent la file). */
+  private scheduleSay(ms: number, text: string, priority = false): void {
+    this.timers.push(setTimeout(() => this.voice.say(text, priority), ms));
+  }
+
+  /** Annonce les objectifs au départ (une seule fois), après le « Partez ! » du speaker. */
   brief(): void {
     if (this.briefed) return;
     this.briefed = true;
     const list = this.objectives.map((o) => t(o.labelKey, o.labelParams)).join(' · ');
-    if (list) this.voice.say(t('ds.obj.set', { list }), true);
+    if (list) this.scheduleSay(2600, t('ds.obj.set', { list }));
   }
 
   /**
@@ -136,10 +143,10 @@ export class DirectorSportif {
     this.sinceTalk += dt;
     this.sinceJoke += dt;
 
-    // dernier kilomètre : « sors tout »
+    // dernier kilomètre : « sors tout » (non prioritaire : laisse l'annonce du speaker passer)
     if (ctx.remaining !== null && ctx.remaining < 1000 && !this.finalKmSaid) {
       this.finalKmSaid = true;
-      this.voice.say(t('ds.finalKm'), true);
+      this.voice.say(t('ds.finalKm'));
       this.sinceTalk = 0;
       return { targetW: target, wBalFrac: this.wBalFrac };
     }
@@ -192,18 +199,25 @@ export class DirectorSportif {
     this.sinceTalk = 0;
   }
 
-  /** Bilan des objectifs à l'arrivée : annonce réussite/échec et renvoie le texte pour le HUD. */
+  /** Bilan des objectifs à l'arrivée : annonce réussite/échec (différée) et renvoie le texte du HUD. */
   finish(f: FinalStats): string {
     const parts = this.objectives.map((o) => {
       const met = objectiveMet(o, f);
       return `${met ? '✅' : '❌'} ${t(o.labelKey, o.labelParams)}`;
     });
     const all = this.objectives.every((o) => objectiveMet(o, f));
-    this.voice.say(t(all ? 'ds.obj.done' : 'ds.obj.failed'), true);
+    // après l'annonce « Arrivée ! » du speaker
+    this.scheduleSay(1600, t(all ? 'ds.obj.done' : 'ds.obj.failed'), true);
     return parts.join(' · ');
   }
 
+  private clearTimers(): void {
+    for (const id of this.timers) clearTimeout(id);
+    this.timers = [];
+  }
+
   setEnabled(on: boolean): boolean {
+    if (!on) this.clearTimers();
     return this.voice.setEnabled(on);
   }
 
@@ -216,6 +230,16 @@ export class DirectorSportif {
   }
 
   dispose(): void {
+    this.clearTimers();
     this.voice.dispose();
   }
+}
+
+/**
+ * Le coureur a-t-il été « lâché » ? (pour l'objectif « ne pas se faire lâcher »). Vrai seulement
+ * dans la 2ᵉ moitié de la course et quand un écart net s'est creusé avec le coureur devant.
+ * Fonction pure, testable.
+ */
+export function gotDropped(progress: number, gapAheadSec: number): boolean {
+  return progress > 0.5 && gapAheadSec > 40;
 }
